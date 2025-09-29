@@ -7,6 +7,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Dict
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -41,11 +42,22 @@ logger = logging.getLogger(__name__)
 for dir_path in [UPLOAD_DIR, PROCESSED_DIR, TMP_DIR]:
     os.makedirs(dir_path, exist_ok=True)
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Validate environment on startup"""
+    if not validate_ffmpeg_installation():
+        logger.error("FFmpeg not found! Please install FFmpeg and FFprobe.")
+        raise RuntimeError("FFmpeg is required but not installed")
+    
+    logger.info("ClipSense backend started successfully")
+    yield
+
 # Initialize FastAPI app
 app = FastAPI(
     title="ClipSense API",
     description="Video highlight generation using PyTorchVideo",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 # Configure CORS
@@ -73,14 +85,6 @@ class StatusResponse(BaseModel):
     meta: dict
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Validate environment on startup"""
-    if not validate_ffmpeg_installation():
-        logger.error("FFmpeg not found! Please install FFmpeg and FFprobe.")
-        raise RuntimeError("FFmpeg is required but not installed")
-    
-    logger.info("ClipSense backend started successfully")
 
 
 @app.get("/")
