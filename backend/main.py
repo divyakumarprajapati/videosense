@@ -13,6 +13,9 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+# Import compatibility patch before pytorchvideo
+import torchvision_compat
+
 from models import ProcessingJob, JobStatus
 from settings import (
     ALLOWED_EXTENSIONS,
