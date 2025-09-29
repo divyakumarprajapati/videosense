@@ -1,6 +1,9 @@
 """
 ClipSense Backend - FastAPI application for video highlight generation
 """
+__all__ = ["__version__", "app"]
+__version__ = "1.0.0"
+
 import os
 import uuid
 import asyncio
@@ -282,13 +285,16 @@ async def cleanup_job(job_id: str):
     return {"message": "Job cleaned up successfully"}
 
 
-if __name__ == "__main__":
+def serve(host='0.0.0.0', port=8000):
+    """Serve the application using uvicorn"""
     import uvicorn
+    uvicorn.run("main:app", host=host, port=port, reload=True)
+
+
+if __name__ == "__main__":
     from settings import API_HOST, API_PORT
     
-    uvicorn.run(
-        app,
-        host=API_HOST,
-        port=API_PORT,
-        reload=True
-    )
+    try:
+        serve(host=API_HOST, port=API_PORT)
+    except KeyboardInterrupt:
+        print("Server stopped.")
