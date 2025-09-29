@@ -4,8 +4,8 @@ uvicorn[standard]==0.24.0
 python-multipart==0.0.6
 
 # PyTorch and computer vision
-torch==2.7.0
-torchvision==0.22.0
+torch==2.1.0
+torchvision==0.16.0
 pytorchvideo==0.1.5
 
 # Video processing
