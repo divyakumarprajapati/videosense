@@ -8,14 +8,16 @@ from typing import List, Tuple, Optional, Dict
 from dataclasses import dataclass
 import logging
 
+# Import compatibility patch
+import torchvision_compat
+
 from pytorchvideo.data.encoded_video import EncodedVideo
 from pytorchvideo.transforms import (
     UniformTemporalSubsample,
     ShortSideScale,
-    CenterCrop,
     Normalize,
 )
-from torchvision.transforms import Compose
+from torchvision.transforms import Compose, CenterCrop
 from pytorchvideo.models.hub import x3d_s, slowfast_r50
 
 from models import VideoSegment, ProcessingJob, JobStatus
