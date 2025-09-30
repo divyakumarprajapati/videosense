@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import UploadBox from './components/UploadBox';
+import UploadBoxChunked from './components/UploadBoxChunked';
 import ProgressCard from './components/ProgressCard';
 import ResultPlayer from './components/ResultPlayer';
 
@@ -86,10 +86,10 @@ function App() {
                   creating a professional highlight reel in minutes.
                 </p>
               </div>
-              <UploadBox 
-                onUploadSuccess={handleUploadSuccess}
-                onError={handleError}
-              />
+            <UploadBoxChunked 
+              onUploadSuccess={handleUploadSuccess}
+              onError={handleError}
+            />
               <div className="max-w-2xl mx-auto mt-8">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="text-center">
