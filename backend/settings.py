@@ -30,13 +30,66 @@ class VideoProcessingConfig:
     # FFmpeg parameters
     ffmpeg_preset: str = "fast"  # FFmpeg encoding preset
     
+    # Memory optimization parameters
+    memory_saver_mode: bool = False  # Enable conservative memory settings
+    torch_num_threads: int = 4  # Number of PyTorch intra-op threads
+    torch_num_interop_threads: int = 2  # Number of PyTorch inter-op threads
+    memory_log_interval: int = 10  # Log memory usage every N windows (0 = disabled)
+    use_ffmpeg_frame_extraction: bool = False  # Use FFmpeg instead of EncodedVideo for frame extraction
+    
     def __post_init__(self):
         if self.interest_class_allowlist is None:
             self.interest_class_allowlist = []
+        
+        # Apply memory saver defaults if enabled
+        if self.memory_saver_mode:
+            self._apply_memory_saver_defaults()
+    
+    def _apply_memory_saver_defaults(self):
+        """Apply conservative defaults for memory-constrained environments"""
+        # Reduce frame sampling
+        if self.num_frames > 8:
+            self.num_frames = 8
+        
+        # Reduce frame size
+        if self.frame_size > 128:
+            self.frame_size = 128
+        
+        # Increase stride to process fewer windows
+        if self.stride_sec < 2.0:
+            self.stride_sec = 2.0
+        
+        # Limit thread count
+        self.torch_num_threads = 2
+        self.torch_num_interop_threads = 1
+        
+        # Force CPU for consistency
+        self.device = "cpu"
+        
+        # Enable memory logging
+        if self.memory_log_interval == 0:
+            self.memory_log_interval = 5
+        
+        # Use FFmpeg for frame extraction (more memory efficient)
+        self.use_ffmpeg_frame_extraction = True
 
 
 # Default configuration
 DEFAULT_CONFIG = VideoProcessingConfig()
+
+# Memory-optimized configuration for M1 MacBook Pro 8GB
+MEMORY_SAVER_CONFIG = VideoProcessingConfig(
+    memory_saver_mode=True,
+    num_frames=8,
+    frame_size=128,
+    stride_sec=2.5,
+    window_sec=3.0,
+    device="cpu",
+    torch_num_threads=2,
+    torch_num_interop_threads=1,
+    memory_log_interval=5,
+    use_ffmpeg_frame_extraction=True
+)
 
 # File upload settings
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi"}
