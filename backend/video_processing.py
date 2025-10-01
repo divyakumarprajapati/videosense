@@ -2,11 +2,14 @@
 Video processing pipeline using PyTorchVideo
 """
 import os
+import gc
 import torch
 import numpy as np
 from typing import List, Tuple, Optional, Dict
 from dataclasses import dataclass
 import logging
+import subprocess
+import tempfile
 
 # Import compatibility patch
 import torchvision_compat
@@ -24,8 +27,126 @@ from models import VideoSegment, ProcessingJob, JobStatus
 from settings import VideoProcessingConfig, DEFAULT_CONFIG
 from utils_ffmpeg import stitch_segments, get_video_duration
 
+# Memory monitoring
+try:
+    import psutil
+    PSUTIL_AVAILABLE = True
+except ImportError:
+    PSUTIL_AVAILABLE = False
+    logging.warning("psutil not available, memory monitoring disabled")
+
 
 logger = logging.getLogger(__name__)
+
+
+def get_memory_usage_mb() -> float:
+    """
+    Get current process RSS memory usage in MB
+    
+    Returns:
+        Memory usage in MB, or -1 if psutil unavailable
+    """
+    if not PSUTIL_AVAILABLE:
+        return -1.0
+    
+    process = psutil.Process(os.getpid())
+    return process.memory_info().rss / (1024 * 1024)
+
+
+def setup_memory_optimizations(config: VideoProcessingConfig) -> None:
+    """
+    Configure PyTorch and system settings for memory efficiency
+    
+    Args:
+        config: Processing configuration
+    """
+    # Set PyTorch thread counts
+    torch.set_num_threads(config.torch_num_threads)
+    torch.set_num_interop_threads(config.torch_num_interop_threads)
+    
+    # Set environment variables for BLAS libraries
+    os.environ['OMP_NUM_THREADS'] = str(config.torch_num_threads)
+    os.environ['MKL_NUM_THREADS'] = str(config.torch_num_threads)
+    
+    logger.info(
+        f"Memory optimizations: torch_threads={config.torch_num_threads}, "
+        f"interop_threads={config.torch_num_interop_threads}"
+    )
+
+
+def extract_frames_ffmpeg(
+    video_path: str,
+    start_sec: float,
+    end_sec: float,
+    num_frames: int,
+    target_size: int = 256
+) -> Optional[torch.Tensor]:
+    """
+    Extract frames from video using FFmpeg (more memory efficient than EncodedVideo)
+    
+    Args:
+        video_path: Path to video file
+        start_sec: Start time in seconds
+        end_sec: End time in seconds
+        num_frames: Number of frames to extract
+        target_size: Target frame size (short side)
+        
+    Returns:
+        Tensor of shape (T, H, W, C) in range [0, 255], or None on failure
+    """
+    duration = end_sec - start_sec
+    fps = num_frames / duration
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # Extract frames to temporary directory
+        output_pattern = os.path.join(temp_dir, "frame_%04d.jpg")
+        
+        cmd = [
+            "ffmpeg",
+            "-ss", str(start_sec),
+            "-t", str(duration),
+            "-i", video_path,
+            "-vf", f"fps={fps},scale={target_size}:-1",
+            "-qscale:v", "2",  # High quality JPEG
+            output_pattern,
+            "-loglevel", "error"
+        ]
+        
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            
+            # Load frames
+            frame_files = sorted([
+                os.path.join(temp_dir, f) 
+                for f in os.listdir(temp_dir) 
+                if f.endswith('.jpg')
+            ])
+            
+            if not frame_files:
+                logger.warning(f"No frames extracted for window {start_sec}-{end_sec}")
+                return None
+            
+            # Load frames as numpy arrays
+            from PIL import Image
+            frames = []
+            for frame_file in frame_files[:num_frames]:
+                img = Image.open(frame_file)
+                frame = np.array(img)
+                frames.append(frame)
+            
+            # Pad if needed
+            while len(frames) < num_frames:
+                frames.append(frames[-1] if frames else np.zeros((target_size, target_size, 3), dtype=np.uint8))
+            
+            # Stack into tensor
+            frames_array = np.stack(frames[:num_frames])
+            frames_tensor = torch.from_numpy(frames_array).float()
+            
+            return frames_tensor
+            
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"FFmpeg frame extraction failed: {e}")
+            return None
 
 
 def load_model(device: str = "cpu", model_name: str = "x3d_s") -> torch.nn.Module:
@@ -85,13 +206,14 @@ def enumerate_windows(
     return windows
 
 
-def get_video_transforms(model_name: str, num_frames: int) -> Compose:
+def get_video_transforms(model_name: str, num_frames: int, frame_size: Optional[int] = None) -> Compose:
     """
     Get video preprocessing transforms for the model
     
     Args:
         model_name: Model name
         num_frames: Number of frames to sample
+        frame_size: Optional frame size override for memory efficiency
         
     Returns:
         Composed transforms
@@ -109,6 +231,11 @@ def get_video_transforms(model_name: str, num_frames: int) -> Compose:
         mean = [0.45, 0.45, 0.45]
         std = [0.225, 0.225, 0.225]
     
+    # Override with custom frame size if provided (for memory efficiency)
+    if frame_size is not None and frame_size < side_size:
+        side_size = frame_size
+        crop_size = frame_size
+    
     return Compose([
         UniformTemporalSubsample(num_frames),
         ShortSideScale(size=side_size),
@@ -118,32 +245,59 @@ def get_video_transforms(model_name: str, num_frames: int) -> Compose:
 
 
 def sample_clip(
-    encoded_video: EncodedVideo,
+    encoded_video: Optional[EncodedVideo],
     start_sec: float,
     end_sec: float,
-    transforms: Compose
+    transforms: Compose,
+    video_path: Optional[str] = None,
+    use_ffmpeg: bool = False,
+    num_frames: int = 16
 ) -> torch.Tensor:
     """
     Sample and preprocess a video clip
     
     Args:
-        encoded_video: PyTorchVideo encoded video object
+        encoded_video: PyTorchVideo encoded video object (None if using FFmpeg)
         start_sec: Start time in seconds
         end_sec: End time in seconds
         transforms: Video transforms to apply
+        video_path: Path to video (required if use_ffmpeg=True)
+        use_ffmpeg: Use FFmpeg for frame extraction instead of EncodedVideo
+        num_frames: Number of frames to extract (used with FFmpeg)
         
     Returns:
         Preprocessed clip tensor of shape (C, T, H, W)
     """
-    # Get video data for the time window
-    video_data = encoded_video.get_clip(start_sec, end_sec)
-    
-    if video_data is None or "video" not in video_data:
-        raise ValueError(f"Failed to decode clip from {start_sec} to {end_sec}")
+    if use_ffmpeg:
+        if video_path is None:
+            raise ValueError("video_path required when use_ffmpeg=True")
+        
+        # Extract frames using FFmpeg
+        video_tensor = extract_frames_ffmpeg(
+            video_path, start_sec, end_sec, num_frames, target_size=256
+        )
+        
+        if video_tensor is None:
+            raise ValueError(f"Failed to decode clip from {start_sec} to {end_sec}")
+        
+        # Convert to (C, T, H, W) format
+        video_tensor = video_tensor.permute(3, 0, 1, 2)  # (C, T, H, W)
+    else:
+        # Use EncodedVideo (original method)
+        if encoded_video is None:
+            raise ValueError("encoded_video required when use_ffmpeg=False")
+        
+        # Get video data for the time window
+        video_data = encoded_video.get_clip(start_sec, end_sec)
+        
+        if video_data is None or "video" not in video_data:
+            raise ValueError(f"Failed to decode clip from {start_sec} to {end_sec}")
+        
+        # Apply transforms
+        video_tensor = video_data["video"]  # (T, H, W, C)
+        video_tensor = video_tensor.permute(3, 0, 1, 2)  # (C, T, H, W)
     
     # Apply transforms
-    video_tensor = video_data["video"]  # (T, H, W, C)
-    video_tensor = video_tensor.permute(3, 0, 1, 2)  # (C, T, H, W)
     video_tensor = transforms(video_tensor)
     
     return video_tensor
@@ -205,12 +359,17 @@ def predict_score(
                     mode='nearest'
                 )
                 logits = model([slow_pathway, fast_pathway])
+                # Free intermediate tensors
+                del slow_pathway, fast_pathway
             else:
                 logits = model(clip_batch)
         
         # Convert to probabilities
         probs = torch.nn.functional.softmax(logits, dim=-1)
         probs_np = probs.cpu().numpy()[0]
+        
+        # Free tensors immediately
+        del clip_batch, logits, probs
         
         # Calculate score based on config
         if config.use_entropy_score:
@@ -328,7 +487,7 @@ def process_video(
     config: VideoProcessingConfig = DEFAULT_CONFIG
 ) -> None:
     """
-    Main video processing pipeline
+    Main video processing pipeline with memory optimization
     
     Args:
         job_id: Unique job identifier
@@ -337,11 +496,20 @@ def process_video(
         config: Processing configuration
     """
     job = jobs_dict[job_id]
+    encoded_video = None
     
     try:
         # Update status
         job.status = JobStatus.RUNNING
         job.progress = 5
+        
+        # Setup memory optimizations
+        setup_memory_optimizations(config)
+        
+        # Log initial memory
+        initial_memory = get_memory_usage_mb()
+        if initial_memory > 0:
+            logger.info(f"Initial memory usage: {initial_memory:.1f} MB")
         
         # Check device availability
         device = config.device
@@ -358,17 +526,18 @@ def process_video(
         duration = get_video_duration(video_path)
         logger.info(f"Video duration: {duration:.2f} seconds")
         
-        # Create encoded video object
-        video = EncodedVideo.from_path(video_path)
+        # Create encoded video object only if not using FFmpeg
+        if not config.use_ffmpeg_frame_extraction:
+            encoded_video = EncodedVideo.from_path(video_path)
         
         # Generate windows
         windows = enumerate_windows(duration, config.window_sec, config.stride_sec)
-        logger.info(f"Processing {len(windows)} windows")
+        logger.info(f"Processing {len(windows)} windows (use_ffmpeg={config.use_ffmpeg_frame_extraction})")
         
         # Get transforms
-        transforms = get_video_transforms(config.model_name, config.num_frames)
+        transforms = get_video_transforms(config.model_name, config.num_frames, config.frame_size)
         
-        # Process each window
+        # Process each window with aggressive memory management
         scored_segments = []
         for i, (start_sec, end_sec) in enumerate(windows):
             try:
@@ -377,10 +546,21 @@ def process_video(
                 job.progress = progress
                 
                 # Sample clip
-                clip_tensor = sample_clip(video, start_sec, end_sec, transforms)
+                clip_tensor = sample_clip(
+                    encoded_video, 
+                    start_sec, 
+                    end_sec, 
+                    transforms,
+                    video_path=video_path,
+                    use_ffmpeg=config.use_ffmpeg_frame_extraction,
+                    num_frames=config.num_frames
+                )
                 
                 # Predict score
                 score = predict_score(model, clip_tensor, config, device)
+                
+                # Free clip tensor immediately
+                del clip_tensor
                 
                 # Create segment
                 segment = VideoSegment(
@@ -393,9 +573,25 @@ def process_video(
                 
                 logger.debug(f"Window {i}: {start_sec:.2f}-{end_sec:.2f}s, score={score:.3f}")
                 
+                # Periodic garbage collection and memory logging
+                if config.memory_log_interval > 0 and (i + 1) % config.memory_log_interval == 0:
+                    gc.collect()
+                    current_memory = get_memory_usage_mb()
+                    if current_memory > 0:
+                        logger.info(
+                            f"Window {i+1}/{len(windows)}: Memory usage: {current_memory:.1f} MB "
+                            f"(delta: {current_memory - initial_memory:+.1f} MB)"
+                        )
+                
             except Exception as e:
                 logger.warning(f"Failed to process window {i}: {e}")
                 continue
+        
+        # Final cleanup
+        del model
+        if encoded_video is not None:
+            del encoded_video
+        gc.collect()
         
         job.progress = 75
         
@@ -433,10 +629,23 @@ def process_video(
         job.status = JobStatus.DONE
         job.progress = 100
         
-        logger.info(f"Processing complete: {output_path}")
+        # Final memory report
+        final_memory = get_memory_usage_mb()
+        if final_memory > 0:
+            logger.info(
+                f"Processing complete: {output_path} | "
+                f"Final memory: {final_memory:.1f} MB (peak delta: {final_memory - initial_memory:+.1f} MB)"
+            )
+        else:
+            logger.info(f"Processing complete: {output_path}")
         
     except Exception as e:
         logger.error(f"Processing failed for job {job_id}: {e}")
         job.status = JobStatus.ERROR
         job.error_message = str(e)
         job.progress = 0
+    finally:
+        # Ensure cleanup
+        if encoded_video is not None:
+            del encoded_video
+        gc.collect()
