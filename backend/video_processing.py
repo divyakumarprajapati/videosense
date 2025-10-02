@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import subprocess
 import tempfile
+import json
 
 # Import compatibility patch
 import torchvision_compat
@@ -37,6 +38,90 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+# Kinetics-400 action labels (subset of most common/interesting actions)
+KINETICS_LABELS = [
+    "abseiling", "air drumming", "answering questions", "applauding", "applying cream",
+    "archery", "arm wrestling", "arranging flowers", "assembling computer", "backflip (human)",
+    "baking cookies", "balloon blowing", "bandaging", "barbequing", "bartending",
+    "beatboxing", "bee keeping", "belly dancing", "bench pressing", "bending back",
+    "bending metal", "biking through snow", "blasting sand", "blowing glass", "blowing leaves",
+    "blowing nose", "blowing out candles", "bobsledding", "bookbinding", "bouncing on trampoline",
+    "bowling", "braiding hair", "breading or breadcrumbing", "breakdancing", "brush painting",
+    "brushing hair", "brushing teeth", "building cabinet", "building shed", "bungee jumping",
+    "busking", "canoeing or kayaking", "capoeira", "carrying baby", "cartwheeling",
+    "carving pumpkin", "catching fish", "catching or throwing baseball", "catching or throwing frisbee", "catching or throwing softball",
+    "celebrating", "changing oil", "changing wheel", "checking tires", "cheerleading",
+    "chopping wood", "clapping", "clay pottery making", "clean and jerk", "cleaning floor",
+    "cleaning gutters", "cleaning pool", "cleaning shoes", "cleaning toilet", "cleaning windows",
+    "climbing a rope", "climbing ladder", "climbing tree", "contact juggling", "cooking chicken",
+    "cooking egg", "cooking on campfire", "cooking sausages", "counting money", "country line dancing",
+    "cracking neck", "crawling baby", "crossing river", "crying", "curling hair",
+    "cutting nails", "cutting pineapple", "cutting watermelon", "dancing ballet", "dancing charleston",
+    "dancing gangnam style", "dancing macarena", "deadlifting", "decorating the christmas tree", "digging",
+    "dining", "disc golfing", "diving cliff", "dodgeball", "doing aerobics",
+    "doing laundry", "doing nails", "drawing", "dribbling basketball", "drinking",
+    "drinking beer", "drinking shots", "driving car", "driving tractor", "drop kicking",
+    "drumming fingers", "dunking basketball", "dying hair", "eating burger", "eating cake",
+    "eating carrots", "eating chips", "eating doughnuts", "eating hotdog", "eating ice cream",
+    "eating spaghetti", "eating watermelon", "egg hunting", "exercising arm", "exercising with an exercise ball",
+    "extinguishing fire", "faceplanting", "feeding birds", "feeding fish", "feeding goats",
+    "filling eyebrows", "finger snapping", "fixing hair", "flipping pancake", "flying kite",
+    "folding clothes", "folding napkins", "folding paper", "front raises", "frying vegetables",
+    "garbage collecting", "gargling", "getting a haircut", "getting a tattoo", "giving or receiving award",
+    "golf chipping", "golf driving", "golf putting", "grinding meat", "grooming dog",
+    "grooming horse", "gymnastics tumbling", "hammer throw", "headbanging", "headbutting",
+    "high jump", "high kick", "hitting baseball", "hockey stop", "holding snake",
+    "hopscotch", "hoverboarding", "hugging", "hula hooping", "hurdling",
+    "hurling (sport)", "ice climbing", "ice fishing", "ice skating", "ironing",
+    "javelin throw", "jetskiing", "jogging", "juggling balls", "juggling fire",
+    "juggling soccer ball", "jumping into pool", "jumpstyle dancing", "kicking field goal", "kicking soccer ball",
+    "kissing", "kitesurfing", "knitting", "krumping", "laughing",
+    "laying bricks", "long jump", "lunge", "making a cake", "making a sandwich",
+    "making bed", "making jewelry", "making pizza", "making snowman", "making sushi",
+    "making tea", "marching", "massaging back", "massaging feet", "massaging legs",
+    "massaging person's head", "milking cow", "mopping floor", "motorcycling", "moving furniture",
+    "mowing lawn", "news anchoring", "opening bottle", "opening present", "paragliding",
+    "parasailing", "parkour", "passing American football (in game)", "passing American football (not in game)", "peeling apples",
+    "peeling potatoes", "petting animal (not cat)", "petting cat", "picking fruit", "planting trees",
+    "plastering", "playing accordion", "playing badminton", "playing bagpipes", "playing basketball",
+    "playing bass guitar", "playing cards", "playing cello", "playing chess", "playing clarinet",
+    "playing controller", "playing cricket", "playing cymbals", "playing didgeridoo", "playing drums",
+    "playing flute", "playing guitar", "playing harmonica", "playing harp", "playing ice hockey",
+    "playing keyboard", "playing kickball", "playing monopoly", "playing organ", "playing paintball",
+    "playing piano", "playing poker", "playing recorder", "playing saxophone", "playing squash or racquetball",
+    "playing tennis", "playing trombone", "playing trumpet", "playing ukulele", "playing violin",
+    "playing volleyball", "playing xylophone", "pole vault", "presenting weather forecast", "pull ups",
+    "pumping fist", "pumping gas", "punching bag", "punching person (boxing)", "push up",
+    "pushing car", "pushing cart", "pushing wheelchair", "reading book", "reading newspaper",
+    "recording music", "riding a bike", "riding camel", "riding elephant", "riding mechanical bull",
+    "riding mountain bike", "riding mule", "riding or walking with horse", "riding scooter", "riding unicycle",
+    "ripping paper", "robot dancing", "rock climbing", "rock scissors paper", "roller skating",
+    "running on treadmill", "sailing", "salsa dancing", "sanding floor", "scrambling eggs",
+    "scuba diving", "setting table", "shaking hands", "shaking head", "sharpening knives",
+    "sharpening pencil", "shaving head", "shaving legs", "shearing sheep", "shining shoes",
+    "shooting basketball", "shooting goal (soccer)", "shot put", "shoveling snow", "shredding paper",
+    "shuffling cards", "side kick", "sign language interpreting", "singing", "situp",
+    "skateboarding", "ski jumping", "skiing (not slalom or crosscountry)", "skiing crosscountry", "skiing slalom",
+    "skipping rope", "skydiving", "slacklining", "slapping", "sled dog racing",
+    "smoking", "smoking hookah", "snatch weight lifting", "sneezing", "sniffing",
+    "snorkeling", "snowboarding", "snowkiting", "snowmobiling", "somersaulting",
+    "spinning poi", "spray painting", "spraying", "springboard diving", "squat",
+    "sticking tongue out", "stomping grapes", "stretching arm", "stretching leg", "strumming guitar",
+    "surfing crowd", "surfing water", "sweeping floor", "swimming backstroke", "swimming breast stroke",
+    "swimming butterfly stroke", "swing dancing", "swinging legs", "swinging on something", "sword fighting",
+    "tai chi", "taking a shower", "tango dancing", "tap dancing", "tapping guitar",
+    "tapping pen", "tasting beer", "tasting food", "testifying", "texting",
+    "throwing axe", "throwing ball", "throwing discus", "tickling", "tobogganing",
+    "tossing coin", "tossing salad", "training dog", "trapezing", "trimming or shaving beard",
+    "trimming trees", "triple jump", "tying bow tie", "tying knot (not on a tie)", "tying tie",
+    "unboxing", "unloading truck", "using computer", "using remote controller (not gaming)", "using segway",
+    "vault", "waiting in line", "walking the dog", "washing dishes", "washing feet",
+    "washing hair", "washing hands", "water skiing", "water sliding", "watering plants",
+    "waxing back", "waxing chest", "waxing eyebrows", "waxing legs", "weaving basket",
+    "welding", "whistling", "windsurfing", "wrapping present", "wrestling",
+    "writing", "yawning", "yoga", "zumba"
+]
 
 # Track if PyTorch settings have been initialized
 _PYTORCH_INITIALIZED = False
@@ -433,9 +518,9 @@ def predict_score(
     clip_tensor: torch.Tensor,
     config: VideoProcessingConfig,
     device: str = "cpu"
-) -> float:
+) -> Tuple[float, List[Tuple[str, float]]]:
     """
-    Predict interestingness score for a video clip
+    Predict interestingness score for a video clip and get top action predictions
     
     Args:
         model: Video classification model
@@ -444,7 +529,7 @@ def predict_score(
         device: Device to run inference on
         
     Returns:
-        Score between 0 and 1
+        Tuple of (score between 0 and 1, list of (action_name, confidence) tuples)
     """
     try:
         # Add batch dimension and move to device
@@ -470,6 +555,15 @@ def predict_score(
         probs = torch.nn.functional.softmax(logits, dim=-1)
         probs_np = probs.cpu().numpy()[0]
         
+        # Get top 3 action predictions
+        top_indices = np.argsort(probs_np)[-3:][::-1]
+        top_actions = []
+        for idx in top_indices:
+            if idx < len(KINETICS_LABELS):
+                action_name = KINETICS_LABELS[idx]
+                confidence = float(probs_np[idx])
+                top_actions.append((action_name, confidence))
+        
         # Free tensors immediately
         del clip_batch, logits, probs
         
@@ -487,12 +581,131 @@ def predict_score(
             # Use max probability across all classes
             score = float(np.max(probs_np))
         
-        return score
+        return score, top_actions
         
     except Exception as e:
         logger.warning(f"Model inference failed, using variance score: {e}")
         # Fallback to variance-based score
-        return compute_variance_score(clip_tensor)
+        return compute_variance_score(clip_tensor), []
+
+
+def merge_consecutive_segments(
+    segments: List[VideoSegment],
+    max_gap_sec: float = 1.5,
+    min_duration: float = 2.0,
+    max_duration: float = 15.0
+) -> List[VideoSegment]:
+    """
+    Merge consecutive high-scoring segments into dynamic-length clips
+    
+    Args:
+        segments: List of video segments sorted by time
+        max_gap_sec: Maximum gap between segments to merge
+        min_duration: Minimum duration for merged segments
+        max_duration: Maximum duration for merged segments
+        
+    Returns:
+        List of merged segments with dynamic lengths
+    """
+    if not segments:
+        return []
+    
+    # Sort by start time
+    sorted_segments = sorted(segments, key=lambda s: s.start_sec)
+    
+    merged = []
+    current_start = sorted_segments[0].start_sec
+    current_end = sorted_segments[0].end_sec
+    scores = [sorted_segments[0].score]
+    actions_list = [sorted_segments[0].top_actions] if sorted_segments[0].top_actions else []
+    
+    for i in range(1, len(sorted_segments)):
+        seg = sorted_segments[i]
+        gap = seg.start_sec - current_end
+        current_duration = current_end - current_start
+        
+        # Merge if gap is small and we haven't exceeded max duration
+        if gap <= max_gap_sec and current_duration + gap + seg.duration <= max_duration:
+            current_end = seg.end_sec
+            scores.append(seg.score)
+            if seg.top_actions:
+                actions_list.append(seg.top_actions)
+        else:
+            # Save current merged segment if it meets minimum duration
+            if current_end - current_start >= min_duration:
+                avg_score = sum(scores) / len(scores)
+                # Get most common/highest confidence actions
+                top_actions = None
+                if actions_list:
+                    # Flatten and get most confident actions
+                    all_actions = {}
+                    for actions in actions_list:
+                        for action, conf in actions[:1]:  # Take top action from each
+                            if action not in all_actions:
+                                all_actions[action] = []
+                            all_actions[action].append(conf)
+                    # Get top 3 by average confidence
+                    action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+                    action_scores.sort(key=lambda x: x[1], reverse=True)
+                    top_actions = action_scores[:3]
+                
+                # Create description from top actions
+                description = None
+                if top_actions:
+                    if len(top_actions) == 1:
+                        description = f"Scene showing {top_actions[0][0]}"
+                    else:
+                        actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                        description = f"Scene showing {actions_str}"
+                
+                merged.append(VideoSegment(
+                    start_sec=current_start,
+                    end_sec=current_end,
+                    score=avg_score,
+                    window_idx=-1,  # Merged segment
+                    description=description,
+                    top_actions=top_actions
+                ))
+            
+            # Start new segment
+            current_start = seg.start_sec
+            current_end = seg.end_sec
+            scores = [seg.score]
+            actions_list = [seg.top_actions] if seg.top_actions else []
+    
+    # Don't forget the last segment
+    if current_end - current_start >= min_duration:
+        avg_score = sum(scores) / len(scores)
+        top_actions = None
+        if actions_list:
+            all_actions = {}
+            for actions in actions_list:
+                for action, conf in actions[:1]:
+                    if action not in all_actions:
+                        all_actions[action] = []
+                    all_actions[action].append(conf)
+            action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+            action_scores.sort(key=lambda x: x[1], reverse=True)
+            top_actions = action_scores[:3]
+        
+        description = None
+        if top_actions:
+            if len(top_actions) == 1:
+                description = f"Scene showing {top_actions[0][0]}"
+            else:
+                actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                description = f"Scene showing {actions_str}"
+        
+        merged.append(VideoSegment(
+            start_sec=current_start,
+            end_sec=current_end,
+            score=avg_score,
+            window_idx=-1,
+            description=description,
+            top_actions=top_actions
+        ))
+    
+    return merged
 
 
 def temporal_nms(
@@ -542,42 +755,85 @@ def select_segments(
     scored_segments: List[VideoSegment],
     nms_iou: float,
     top_n: int,
-    target_total_sec: float
+    target_total_sec: float,
+    use_dynamic_merging: bool = True,
+    score_threshold: float = 0.3
 ) -> List[VideoSegment]:
     """
-    Select final segments using NMS and constraints
+    Select final segments using NMS and constraints with optional dynamic merging
     
     Args:
         scored_segments: List of segments with scores
         nms_iou: IoU threshold for temporal NMS
         top_n: Maximum number of segments to keep
         target_total_sec: Target total duration
+        use_dynamic_merging: Whether to merge consecutive high-scoring segments
+        score_threshold: Minimum score threshold for segment selection
         
     Returns:
         List of selected segments
     """
+    # Filter by score threshold first
+    high_score_segments = [s for s in scored_segments if s.score >= score_threshold]
+    
+    if not high_score_segments:
+        # If no segments meet threshold, take top scoring ones anyway
+        high_score_segments = sorted(scored_segments, key=lambda s: s.score, reverse=True)[:top_n]
+    
     # Sort by score descending
-    sorted_segments = sorted(scored_segments, key=lambda s: s.score, reverse=True)
+    sorted_segments = sorted(high_score_segments, key=lambda s: s.score, reverse=True)
     
     # Apply temporal NMS
     nms_segments = temporal_nms(sorted_segments, nms_iou)
     
-    # Select segments respecting constraints
-    selected = []
-    total_duration = 0.0
-    
-    for segment in nms_segments:
-        if len(selected) >= top_n:
-            break
+    if use_dynamic_merging:
+        # Merge consecutive segments for dynamic-length highlights
+        # Take more segments before merging
+        candidate_segments = nms_segments[:top_n * 3]
+        merged_segments = merge_consecutive_segments(
+            candidate_segments,
+            max_gap_sec=2.0,
+            min_duration=3.0,
+            max_duration=20.0
+        )
         
-        if total_duration + segment.duration > target_total_sec * 1.5:  # Allow 50% overage
-            break
+        # Sort merged segments by score
+        merged_segments.sort(key=lambda s: s.score, reverse=True)
         
-        selected.append(segment)
-        total_duration += segment.duration
-    
-    # Sort by time for output
-    selected.sort(key=lambda s: s.start_sec)
+        # Select top segments
+        selected = []
+        total_duration = 0.0
+        
+        for segment in merged_segments:
+            if len(selected) >= top_n:
+                break
+            
+            if total_duration + segment.duration > target_total_sec * 1.5:  # Allow 50% overage
+                break
+            
+            selected.append(segment)
+            total_duration += segment.duration
+        
+        # Sort by time for output
+        selected.sort(key=lambda s: s.start_sec)
+        
+    else:
+        # Original behavior: fixed-size segments
+        selected = []
+        total_duration = 0.0
+        
+        for segment in nms_segments:
+            if len(selected) >= top_n:
+                break
+            
+            if total_duration + segment.duration > target_total_sec * 1.5:  # Allow 50% overage
+                break
+            
+            selected.append(segment)
+            total_duration += segment.duration
+        
+        # Sort by time for output
+        selected.sort(key=lambda s: s.start_sec)
     
     return selected
 
@@ -664,18 +920,19 @@ def process_video(
                     num_frames=effective_num_frames
                 )
                 
-                # Predict score
-                score = predict_score(model, clip_tensor, config, device)
+                # Predict score and get action predictions
+                score, top_actions = predict_score(model, clip_tensor, config, device)
                 
                 # Free clip tensor immediately
                 del clip_tensor
                 
-                # Create segment
+                # Create segment with action predictions
                 segment = VideoSegment(
                     start_sec=start_sec,
                     end_sec=end_sec,
                     score=score,
-                    window_idx=i
+                    window_idx=i,
+                    top_actions=top_actions
                 )
                 scored_segments.append(segment)
                 
@@ -713,16 +970,22 @@ def process_video(
         
         job.progress = 75
         
-        # Select segments
+        # Select segments with dynamic merging enabled
         selected_segments = select_segments(
             scored_segments,
             config.nms_iou_threshold,
             config.top_n,
-            config.target_total_sec
+            config.target_total_sec,
+            use_dynamic_merging=True,
+            score_threshold=0.25
         )
         
-        logger.info(f"Selected {len(selected_segments)} segments")
+        logger.info(f"Selected {len(selected_segments)} dynamic segments")
+        for seg in selected_segments:
+            logger.info(f"  Segment: {seg.start_sec:.1f}-{seg.end_sec:.1f}s ({seg.duration:.1f}s) - {seg.description}")
+        
         job.num_segments = len(selected_segments)
+        job.segments = selected_segments  # Store segment details with descriptions
         job.progress = 80
         
         # Extract time ranges

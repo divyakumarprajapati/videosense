@@ -1,9 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BACKEND_BASE } from '../config';
 
 export default function ResultPlayer({ jobId, fileName }) {
   const [isDownloading, setIsDownloading] = useState(false);
+  const [segments, setSegments] = useState([]);
+  const [currentTime, setCurrentTime] = useState(0);
   const videoUrl = `${BACKEND_BASE}/result/${jobId}`;
+
+  // Fetch segment information
+  useEffect(() => {
+    const fetchSegments = async () => {
+      try {
+        const response = await fetch(`${BACKEND_BASE}/status/${jobId}`);
+        const data = await response.json();
+        if (data.segments && data.segments.length > 0) {
+          setSegments(data.segments);
+        }
+      } catch (error) {
+        console.error('Failed to fetch segments:', error);
+      }
+    };
+    fetchSegments();
+  }, [jobId]);
 
   const handleDownload = async () => {
     setIsDownloading(true);
@@ -25,12 +43,23 @@ export default function ResultPlayer({ jobId, fileName }) {
     }
   };
 
+  const formatTime = (seconds) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
+
   return (
     <div className="w-full max-w-4xl mx-auto">
       <div className="bg-white rounded-lg shadow-lg overflow-hidden">
         <div className="bg-gradient-to-r from-blue-500 to-purple-600 text-white p-4">
           <h2 className="text-xl font-bold">Your Video Highlights Are Ready!</h2>
           <p className="text-sm opacity-90 mt-1">AI-generated highlights from {fileName}</p>
+          {segments.length > 0 && (
+            <p className="text-sm opacity-75 mt-1">
+              {segments.length} dynamic clips • Total duration: {formatTime(segments.reduce((sum, s) => sum + s.duration, 0))}
+            </p>
+          )}
         </div>
 
         <div className="p-6">
@@ -41,10 +70,69 @@ export default function ResultPlayer({ jobId, fileName }) {
               className="w-full"
               src={videoUrl}
               preload="metadata"
+              onTimeUpdate={(e) => setCurrentTime(e.target.currentTime)}
             >
               Your browser does not support the video tag.
             </video>
           </div>
+
+          {/* Segment Timeline */}
+          {segments.length > 0 && (
+            <div className="mb-6">
+              <h3 className="text-lg font-semibold mb-3 flex items-center">
+                <svg className="w-5 h-5 mr-2 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                </svg>
+                Highlight Timeline
+              </h3>
+              <div className="space-y-3">
+                {segments.map((segment, index) => (
+                  <div
+                    key={index}
+                    className="border-l-4 border-purple-500 pl-4 py-2 bg-gray-50 rounded-r-lg hover:bg-gray-100 transition-colors"
+                  >
+                    <div className="flex items-start justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-800">
+                            Clip {index + 1}
+                          </span>
+                          <span className="text-sm text-gray-600">
+                            {formatTime(segment.start_sec)} → {formatTime(segment.end_sec)}
+                          </span>
+                          <span className="text-xs text-gray-500">
+                            ({segment.duration.toFixed(1)}s)
+                          </span>
+                        </div>
+                        {segment.description && (
+                          <p className="text-sm text-gray-700 mt-1">
+                            <span className="font-medium">🎬</span> {segment.description}
+                          </p>
+                        )}
+                        {segment.top_actions && segment.top_actions.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-2">
+                            {segment.top_actions.map((action, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center px-2 py-0.5 rounded text-xs bg-blue-50 text-blue-700"
+                              >
+                                {action[0]} ({(action[1] * 100).toFixed(0)}%)
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="ml-3">
+                        <div className="w-16 h-16 bg-gradient-to-br from-purple-400 to-blue-500 rounded-lg flex items-center justify-center text-white font-bold text-lg shadow-md">
+                          {index + 1}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Action Buttons */}
           <div className="flex flex-col sm:flex-row gap-3">
@@ -90,7 +178,7 @@ export default function ResultPlayer({ jobId, fileName }) {
               </svg>
               <div className="text-sm text-blue-800">
                 <p className="font-medium mb-1">About Your Highlights</p>
-                <p>This video was created by analyzing your content with AI to identify the most interesting moments. The highlights are automatically selected and stitched together to create an engaging summary.</p>
+                <p>This video was created by analyzing your content with AI to identify the most interesting moments. The highlights are automatically detected with dynamic durations and include AI-generated descriptions of the content.</p>
               </div>
             </div>
           </div>

@@ -30,6 +30,12 @@ class VideoProcessingConfig:
     # FFmpeg parameters
     ffmpeg_preset: str = "fast"  # FFmpeg encoding preset
     
+    # Dynamic clip parameters
+    use_dynamic_clips: bool = True  # Enable dynamic-length clips instead of fixed windows
+    min_clip_duration: float = 3.0  # Minimum clip duration in seconds
+    max_clip_duration: float = 20.0  # Maximum clip duration in seconds
+    merge_gap_threshold: float = 2.0  # Maximum gap to merge consecutive clips
+    
     # Memory optimization parameters
     memory_saver_mode: bool = False  # Enable conservative memory settings
     torch_num_threads: int = 4  # Number of PyTorch intra-op threads
