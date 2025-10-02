@@ -119,11 +119,6 @@ class ChunkFinalizeResponse(BaseModel):
     filename: str
 
 
-class StatusResponse(BaseModel):
-    job_id: str
-    status: str
-    progress: int
-    meta: dict
 
 
 
@@ -428,7 +423,7 @@ async def process_video_wrapper(job_id: str, video_path: str):
             JOBS[job_id].error_message = str(e)
 
 
-@app.get("/status/{job_id}", response_model=StatusResponse)
+@app.get("/status/{job_id}")
 async def get_status(job_id: str):
     """
     Get processing status for a job
@@ -437,23 +432,24 @@ async def get_status(job_id: str):
         job_id: Job identifier
         
     Returns:
-        Job status and metadata
+        Job status and metadata including segments
     """
     if job_id not in JOBS:
         raise HTTPException(status_code=404, detail="Job not found")
     
     job = JOBS[job_id]
-    return StatusResponse(
-        job_id=job.job_id,
-        status=job.status.value,
-        progress=job.progress,
-        meta={
+    return {
+        "job_id": job.job_id,
+        "status": job.status.value,
+        "progress": job.progress,
+        "meta": {
             "original_path": job.original_path,
             "output_path": job.output_path,
             "num_segments": job.num_segments,
             "error_message": job.error_message
-        }
-    )
+        },
+        "segments": [seg.to_dict() for seg in job.segments] if job.segments else []
+    }
 
 
 @app.get("/result/{job_id}")

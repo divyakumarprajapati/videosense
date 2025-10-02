@@ -757,7 +757,10 @@ def select_segments(
     top_n: int,
     target_total_sec: float,
     use_dynamic_merging: bool = True,
-    score_threshold: float = 0.3
+    score_threshold: float = 0.3,
+    min_clip_duration: float = 3.0,
+    max_clip_duration: float = 20.0,
+    merge_gap_threshold: float = 2.0
 ) -> List[VideoSegment]:
     """
     Select final segments using NMS and constraints with optional dynamic merging
@@ -769,6 +772,9 @@ def select_segments(
         target_total_sec: Target total duration
         use_dynamic_merging: Whether to merge consecutive high-scoring segments
         score_threshold: Minimum score threshold for segment selection
+        min_clip_duration: Minimum duration for merged clips (used when use_dynamic_merging=True)
+        max_clip_duration: Maximum duration for merged clips (used when use_dynamic_merging=True)
+        merge_gap_threshold: Maximum gap between segments to merge (used when use_dynamic_merging=True)
         
     Returns:
         List of selected segments
@@ -792,9 +798,9 @@ def select_segments(
         candidate_segments = nms_segments[:top_n * 3]
         merged_segments = merge_consecutive_segments(
             candidate_segments,
-            max_gap_sec=2.0,
-            min_duration=3.0,
-            max_duration=20.0
+            max_gap_sec=merge_gap_threshold,
+            min_duration=min_clip_duration,
+            max_duration=max_clip_duration
         )
         
         # Sort merged segments by score
@@ -970,14 +976,17 @@ def process_video(
         
         job.progress = 75
         
-        # Select segments with dynamic merging enabled
+        # Select segments with dynamic merging based on config
         selected_segments = select_segments(
             scored_segments,
             config.nms_iou_threshold,
             config.top_n,
             config.target_total_sec,
-            use_dynamic_merging=True,
-            score_threshold=0.25
+            use_dynamic_merging=config.use_dynamic_clips,
+            score_threshold=0.25,
+            min_clip_duration=config.min_clip_duration,
+            max_clip_duration=config.max_clip_duration,
+            merge_gap_threshold=config.merge_gap_threshold
         )
         
         logger.info(f"Selected {len(selected_segments)} dynamic segments")
