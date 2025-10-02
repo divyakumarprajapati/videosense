@@ -20,7 +20,7 @@ from pytorchvideo.transforms import (
     ShortSideScale,
     Normalize,
 )
-from torchvision.transforms import Compose, CenterCrop
+from torchvision.transforms import Compose
 from pytorchvideo.models.hub import x3d_s, slowfast_r50
 
 from models import VideoSegment, ProcessingJob, JobStatus
@@ -101,12 +101,14 @@ def extract_frames_ffmpeg(
         # Extract frames to temporary directory
         output_pattern = os.path.join(temp_dir, "frame_%04d.jpg")
         
+        # Scale so the short side is target_size, maintaining aspect ratio
+        # -2 means maintain aspect ratio and make the dimension divisible by 2
         cmd = [
             "ffmpeg",
             "-ss", str(start_sec),
             "-t", str(duration),
             "-i", video_path,
-            "-vf", f"fps={fps},scale={target_size}:-1",
+            "-vf", f"fps={fps},scale='if(gt(a,1),{target_size},-2)':'if(gt(a,1),-2,{target_size})'",
             "-qscale:v", "2",  # High quality JPEG
             output_pattern,
             "-loglevel", "error"
@@ -131,16 +133,29 @@ def extract_frames_ffmpeg(
             frames = []
             for frame_file in frame_files[:num_frames]:
                 img = Image.open(frame_file)
+                # Convert to RGB if not already (handles grayscale, RGBA, etc.)
+                if img.mode != 'RGB':
+                    img = img.convert('RGB')
                 frame = np.array(img)
+                # Verify shape
+                if len(frame.shape) != 3 or frame.shape[2] != 3:
+                    logger.warning(f"Unexpected frame shape: {frame.shape}, expected (H, W, 3)")
+                    continue
                 frames.append(frame)
+            
+            if not frames:
+                logger.warning(f"No valid frames loaded for window {start_sec}-{end_sec}")
+                return None
             
             # Pad if needed
             while len(frames) < num_frames:
                 frames.append(frames[-1] if frames else np.zeros((target_size, target_size, 3), dtype=np.uint8))
             
-            # Stack into tensor
+            # Stack into tensor - shape will be (T, H, W, C)
             frames_array = np.stack(frames[:num_frames])
             frames_tensor = torch.from_numpy(frames_array).float()
+            
+            logger.debug(f"Extracted frames tensor shape: {frames_tensor.shape}")
             
             return frames_tensor
             
@@ -236,10 +251,21 @@ def get_video_transforms(model_name: str, num_frames: int, frame_size: Optional[
         side_size = frame_size
         crop_size = frame_size
     
+    # Import Lambda for custom crop operation
+    from torchvision.transforms import Lambda
+    
+    def center_crop_video(x):
+        """Center crop for video tensor in (C, T, H, W) format"""
+        _, _, h, w = x.shape
+        th, tw = crop_size, crop_size
+        i = int(round((h - th) / 2.))
+        j = int(round((w - tw) / 2.))
+        return x[:, :, i:i+th, j:j+tw]
+    
     return Compose([
         UniformTemporalSubsample(num_frames),
         ShortSideScale(size=side_size),
-        CenterCrop(crop_size),
+        Lambda(center_crop_video),
         Normalize(mean=mean, std=std),
     ])
 
@@ -280,8 +306,15 @@ def sample_clip(
         if video_tensor is None:
             raise ValueError(f"Failed to decode clip from {start_sec} to {end_sec}")
         
-        # Convert to (C, T, H, W) format
+        logger.debug(f"FFmpeg extracted tensor shape (T,H,W,C): {video_tensor.shape}")
+        
+        # video_tensor is (T, H, W, C), need to convert to (C, T, H, W)
+        # But first, normalize to [0, 1] range as transforms expect
+        video_tensor = video_tensor / 255.0
+        
+        # Convert to (C, T, H, W) format before applying transforms
         video_tensor = video_tensor.permute(3, 0, 1, 2)  # (C, T, H, W)
+        logger.debug(f"After permute to (C,T,H,W): {video_tensor.shape}")
     else:
         # Use EncodedVideo (original method)
         if encoded_video is None:
@@ -293,12 +326,16 @@ def sample_clip(
         if video_data is None or "video" not in video_data:
             raise ValueError(f"Failed to decode clip from {start_sec} to {end_sec}")
         
-        # Apply transforms
+        # video_data["video"] is already in (T, H, W, C) format and [0, 1] range
         video_tensor = video_data["video"]  # (T, H, W, C)
+        logger.debug(f"EncodedVideo tensor shape (T,H,W,C): {video_tensor.shape}")
         video_tensor = video_tensor.permute(3, 0, 1, 2)  # (C, T, H, W)
+        logger.debug(f"After permute to (C,T,H,W): {video_tensor.shape}")
     
     # Apply transforms
+    logger.debug(f"Before transforms: {video_tensor.shape}")
     video_tensor = transforms(video_tensor)
+    logger.debug(f"After transforms: {video_tensor.shape}")
     
     return video_tensor
 
