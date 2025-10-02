@@ -20,7 +20,7 @@ from pydantic import BaseModel
 # Import compatibility patch before pytorchvideo
 import torchvision_compat
 
-from models import ProcessingJob, JobStatus, ChunkUploadSession
+from models import ProcessingJob, JobStatus, ChunkUploadSession, ChunkUploadStatus
 from settings import (
     ALLOWED_EXTENSIONS,
     MAX_FILE_SIZE_MB,
