@@ -86,6 +86,9 @@ def concatenate_videos(
         output_path: Path to output video
         temp_dir: Directory for temporary files
     """
+    if not segment_paths:
+        raise ValueError("No video segments provided for concatenation")
+    
     # Create concat list file
     concat_list_path = os.path.join(temp_dir, "concat_list.txt")
     
@@ -130,6 +133,9 @@ def stitch_segments(
         temp_dir: Directory for temporary files
         cleanup: Whether to clean up temporary files
     """
+    if not segments:
+        raise ValueError("No segments provided for stitching")
+    
     # Create temp directory for this job
     job_temp_dir = os.path.join(temp_dir, f"stitch_{os.getpid()}")
     os.makedirs(job_temp_dir, exist_ok=True)
