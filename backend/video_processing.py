@@ -38,6 +38,9 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# Track if PyTorch settings have been initialized
+_PYTORCH_INITIALIZED = False
+
 
 def get_memory_usage_mb() -> float:
     """
@@ -53,31 +56,53 @@ def get_memory_usage_mb() -> float:
     return process.memory_info().rss / (1024 * 1024)
 
 
-def setup_memory_optimizations(config: VideoProcessingConfig) -> None:
+def initialize_pytorch(config: VideoProcessingConfig) -> None:
     """
-    Configure PyTorch and system settings for memory efficiency
+    Initialize PyTorch settings at application startup.
+    This must be called before any video processing occurs.
     
     Args:
         config: Processing configuration
     """
-    # Set environment variables FIRST (before PyTorch operations)
+    global _PYTORCH_INITIALIZED
+    
+    if _PYTORCH_INITIALIZED:
+        logger.warning("PyTorch already initialized, skipping re-initialization")
+        return
+    
+    # Set environment variables FIRST (before any PyTorch operations)
     os.environ['OMP_NUM_THREADS'] = str(config.torch_num_threads)
     os.environ['MKL_NUM_THREADS'] = str(config.torch_num_threads)
     os.environ['OPENBLAS_NUM_THREADS'] = str(config.torch_num_threads)
     os.environ['VECLIB_MAXIMUM_THREADS'] = str(config.torch_num_threads)
     os.environ['NUMEXPR_NUM_THREADS'] = str(config.torch_num_threads)
     
-    # Set PyTorch thread counts
+    # Set PyTorch thread counts (can only be done once)
     torch.set_num_threads(config.torch_num_threads)
     torch.set_num_interop_threads(config.torch_num_interop_threads)
     
     # Disable gradient computation globally (we're doing inference only)
     torch.set_grad_enabled(False)
     
+    _PYTORCH_INITIALIZED = True
+    
     logger.info(
-        f"Memory optimizations: torch_threads={config.torch_num_threads}, "
+        f"PyTorch initialized: torch_threads={config.torch_num_threads}, "
         f"interop_threads={config.torch_num_interop_threads}"
     )
+
+
+def setup_memory_optimizations(config: VideoProcessingConfig) -> None:
+    """
+    Configure PyTorch and system settings for memory efficiency.
+    Safe to call multiple times - will only initialize PyTorch once.
+    
+    Args:
+        config: Processing configuration
+    """
+    # Initialize PyTorch if not already done
+    if not _PYTORCH_INITIALIZED:
+        initialize_pytorch(config)
 
 
 def extract_frames_ffmpeg(
