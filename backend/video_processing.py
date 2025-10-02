@@ -60,13 +60,19 @@ def setup_memory_optimizations(config: VideoProcessingConfig) -> None:
     Args:
         config: Processing configuration
     """
+    # Set environment variables FIRST (before PyTorch operations)
+    os.environ['OMP_NUM_THREADS'] = str(config.torch_num_threads)
+    os.environ['MKL_NUM_THREADS'] = str(config.torch_num_threads)
+    os.environ['OPENBLAS_NUM_THREADS'] = str(config.torch_num_threads)
+    os.environ['VECLIB_MAXIMUM_THREADS'] = str(config.torch_num_threads)
+    os.environ['NUMEXPR_NUM_THREADS'] = str(config.torch_num_threads)
+    
     # Set PyTorch thread counts
     torch.set_num_threads(config.torch_num_threads)
     torch.set_num_interop_threads(config.torch_num_interop_threads)
     
-    # Set environment variables for BLAS libraries
-    os.environ['OMP_NUM_THREADS'] = str(config.torch_num_threads)
-    os.environ['MKL_NUM_THREADS'] = str(config.torch_num_threads)
+    # Disable gradient computation globally (we're doing inference only)
+    torch.set_grad_enabled(False)
     
     logger.info(
         f"Memory optimizations: torch_threads={config.torch_num_threads}, "
@@ -251,8 +257,26 @@ def get_video_transforms(model_name: str, num_frames: int, frame_size: Optional[
         side_size = frame_size
         crop_size = frame_size
     
-    # Import Lambda for custom crop operation
+    # Import Lambda for custom operations
     from torchvision.transforms import Lambda
+    import torch.nn.functional as F
+    
+    def short_side_scale_video(x):
+        """Short side scale for video tensor in (C, T, H, W) format"""
+        c, t, h, w = x.shape
+        if h < w:
+            new_h = side_size
+            new_w = int(w * (side_size / h))
+        else:
+            new_w = side_size
+            new_h = int(h * (side_size / w))
+        
+        # Resize using interpolate
+        # Need to reshape to (C*T, H, W) for 2D interpolation
+        x_reshaped = x.view(c * t, h, w).unsqueeze(1)  # (C*T, 1, H, W)
+        x_scaled = F.interpolate(x_reshaped, size=(new_h, new_w), mode='bilinear', align_corners=False)
+        x_scaled = x_scaled.squeeze(1).view(c, t, new_h, new_w)
+        return x_scaled
     
     def center_crop_video(x):
         """Center crop for video tensor in (C, T, H, W) format"""
@@ -262,11 +286,18 @@ def get_video_transforms(model_name: str, num_frames: int, frame_size: Optional[
         j = int(round((w - tw) / 2.))
         return x[:, :, i:i+th, j:j+tw]
     
+    def normalize_video(x):
+        """Normalize video tensor in (C, T, H, W) format"""
+        # Convert mean and std to tensors with shape (C, 1, 1, 1)
+        mean_tensor = torch.tensor(mean).view(3, 1, 1, 1)
+        std_tensor = torch.tensor(std).view(3, 1, 1, 1)
+        return (x - mean_tensor) / std_tensor
+    
     return Compose([
         UniformTemporalSubsample(num_frames),
-        ShortSideScale(size=side_size),
+        Lambda(short_side_scale_video),
         Lambda(center_crop_video),
-        Normalize(mean=mean, std=std),
+        Lambda(normalize_video),
     ])
 
 
@@ -610,9 +641,13 @@ def process_video(
                 
                 logger.debug(f"Window {i}: {start_sec:.2f}-{end_sec:.2f}s, score={score:.3f}")
                 
-                # Periodic garbage collection and memory logging
+                # Aggressive garbage collection and memory logging
                 if config.memory_log_interval > 0 and (i + 1) % config.memory_log_interval == 0:
+                    # Force garbage collection
                     gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    
                     current_memory = get_memory_usage_mb()
                     if current_memory > 0:
                         logger.info(
@@ -620,8 +655,14 @@ def process_video(
                             f"(delta: {current_memory - initial_memory:+.1f} MB)"
                         )
                 
+                # Light cleanup after each window to prevent buildup
+                if (i + 1) % 2 == 0:
+                    gc.collect()
+                
             except Exception as e:
                 logger.warning(f"Failed to process window {i}: {e}")
+                # Clean up on error
+                gc.collect()
                 continue
         
         # Final cleanup

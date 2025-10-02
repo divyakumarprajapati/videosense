@@ -28,7 +28,8 @@ from settings import (
     PROCESSED_DIR,
     TMP_DIR,
     CORS_ORIGINS,
-    DEFAULT_CONFIG
+    DEFAULT_CONFIG,
+    MEMORY_SAVER_CONFIG
 )
 from video_processing import process_video
 from utils_ffmpeg import validate_ffmpeg_installation
@@ -414,7 +415,7 @@ async def process_video_wrapper(job_id: str, video_path: str):
             job_id,
             video_path,
             JOBS,
-            DEFAULT_CONFIG
+            MEMORY_SAVER_CONFIG  # Use memory-optimized config
         )
     except Exception as e:
         logger.error(f"Background processing failed for {job_id}: {e}")

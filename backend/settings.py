@@ -56,11 +56,11 @@ class VideoProcessingConfig:
             self.frame_size = 128
         
         # Increase stride to process fewer windows
-        if self.stride_sec < 2.0:
-            self.stride_sec = 2.0
+        if self.stride_sec < 3.0:
+            self.stride_sec = 3.0
         
-        # Limit thread count
-        self.torch_num_threads = 2
+        # Limit thread count (1 thread to prevent hanging)
+        self.torch_num_threads = 1
         self.torch_num_interop_threads = 1
         
         # Force CPU for consistency
@@ -68,7 +68,7 @@ class VideoProcessingConfig:
         
         # Enable memory logging
         if self.memory_log_interval == 0:
-            self.memory_log_interval = 5
+            self.memory_log_interval = 3
         
         # Use FFmpeg for frame extraction (more memory efficient)
         self.use_ffmpeg_frame_extraction = True
@@ -82,12 +82,12 @@ MEMORY_SAVER_CONFIG = VideoProcessingConfig(
     memory_saver_mode=True,
     num_frames=8,
     frame_size=128,
-    stride_sec=2.5,
+    stride_sec=3.0,  # Increased to process fewer windows
     window_sec=3.0,
     device="cpu",
-    torch_num_threads=2,
+    torch_num_threads=1,  # Reduced to prevent hanging
     torch_num_interop_threads=1,
-    memory_log_interval=5,
+    memory_log_interval=3,  # More frequent logging
     use_ffmpeg_frame_extraction=True
 )
 
