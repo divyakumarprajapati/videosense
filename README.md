@@ -5,6 +5,9 @@ ClipSense automatically creates highlight reels from long videos using PyTorchVi
 ## Features
 
 - **AI-Powered Analysis**: Uses PyTorchVideo with X3D-S model (pretrained on Kinetics-400) to analyze video content
+- **Dynamic Highlights**: Variable-length clips (3-20 seconds) that adapt to content boundaries
+- **AI-Generated Descriptions**: Each highlight includes action descriptions and confidence scores
+- **Interactive Timeline**: View all clips with timestamps, durations, and content analysis
 - **Temporal Segmentation**: Sliding window approach with configurable overlap for comprehensive coverage
 - **Smart Selection**: Temporal Non-Maximum Suppression (NMS) to avoid redundant segments
 - **Fast Processing**: Supports both CPU and GPU processing
@@ -110,6 +113,12 @@ class VideoProcessingConfig:
     device: str = "cuda"             # Device: "cuda" or "cpu"
     num_frames: int = 16             # Frames to sample per window
     
+    # Dynamic clip parameters (NEW!)
+    use_dynamic_clips: bool = True   # Enable variable-length clips
+    min_clip_duration: float = 3.0   # Minimum clip duration in seconds
+    max_clip_duration: float = 20.0  # Maximum clip duration in seconds
+    merge_gap_threshold: float = 2.0 # Max gap to merge consecutive clips
+    
     # Selection parameters
     top_n: int = 10                  # Number of top segments to keep
     target_total_sec: float = 60.0   # Target duration of highlights
@@ -161,16 +170,20 @@ ClipSense/
 
 1. **Video Upload**: User uploads a video through the web interface
 2. **Temporal Segmentation**: Video is divided into overlapping windows (e.g., 3-second windows with 1.5-second stride)
-3. **Feature Extraction**: Each window is processed through the X3D-S model to extract features
-4. **Scoring**: Each window receives an "interestingness" score based on:
-   - Maximum class probability (default)
-   - Entropy-based scoring (optional)
-   - Specific action class filtering (configurable)
+3. **AI Analysis**: Each window is processed through the X3D-S model to:
+   - Extract interestingness scores
+   - Predict top 3 actions with confidence scores (from 400 Kinetics classes)
+   - Generate content descriptions
+4. **Dynamic Clip Detection**: Consecutive high-scoring windows are intelligently merged:
+   - Creates variable-length clips (3-20 seconds)
+   - Adapts to content boundaries
+   - Aggregates action predictions
 5. **Selection**: Top segments are selected using:
-   - Score-based ranking
+   - Score-based ranking with threshold filtering
    - Temporal NMS to avoid overlapping segments
    - Total duration constraints
 6. **Stitching**: Selected segments are extracted and concatenated using FFmpeg
+7. **Timeline Generation**: Interactive timeline with descriptions displayed in the UI
 
 ## Troubleshooting
 

@@ -22,6 +22,8 @@ class VideoSegment:
     end_sec: float
     score: float
     window_idx: int
+    description: Optional[str] = None  # AI-generated description of what's happening
+    top_actions: Optional[List[Tuple[str, float]]] = None  # Top predicted actions with confidence
     
     @property
     def duration(self) -> float:
@@ -30,6 +32,17 @@ class VideoSegment:
     @property
     def time_range(self) -> Tuple[float, float]:
         return (self.start_sec, self.end_sec)
+    
+    def to_dict(self) -> Dict:
+        """Convert to dictionary for API response"""
+        return {
+            "start_sec": self.start_sec,
+            "end_sec": self.end_sec,
+            "duration": self.duration,
+            "score": self.score,
+            "description": self.description,
+            "top_actions": self.top_actions
+        }
 
 
 @dataclass
@@ -42,6 +55,7 @@ class ProcessingJob:
     output_path: Optional[str] = None
     num_segments: Optional[int] = None
     error_message: Optional[str] = None
+    segments: Optional[List[VideoSegment]] = None  # Store segment details with descriptions
     
     def to_dict(self) -> Dict:
         """Convert to dictionary for API response"""
@@ -54,7 +68,8 @@ class ProcessingJob:
                 "output_path": self.output_path,
                 "num_segments": self.num_segments,
                 "error_message": self.error_message
-            }
+            },
+            "segments": [seg.to_dict() for seg in self.segments] if self.segments else []
         }
 
 
