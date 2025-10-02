@@ -1046,6 +1046,10 @@ def process_video(
         # Extract time ranges
         time_ranges = [(s.start_sec, s.end_sec) for s in selected_segments]
         
+        # Check if we have segments to process
+        if not time_ranges:
+            raise ValueError("No highlight segments found. Please adjust selection parameters or try a different video.")
+        
         # Create output path
         output_filename = f"{job_id}.mp4"
         output_path = os.path.join("./processed_videos", output_filename)
