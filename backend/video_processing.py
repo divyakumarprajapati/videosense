@@ -619,21 +619,36 @@ def merge_consecutive_segments(
     scores = [sorted_segments[0].score]
     actions_list = [sorted_segments[0].top_actions] if sorted_segments[0].top_actions else []
     
+    logger.debug(f"Starting merge with {len(sorted_segments)} segments")
+    
     for i in range(1, len(sorted_segments)):
         seg = sorted_segments[i]
         gap = seg.start_sec - current_end
         current_duration = current_end - current_start
+        potential_duration = seg.end_sec - current_start
         
-        # Merge if gap is small and we haven't exceeded max duration
-        if gap <= max_gap_sec and current_duration + gap + seg.duration <= max_duration:
-            current_end = seg.end_sec
+        # More aggressive merging: merge if gap is small OR if segments overlap
+        # and we haven't exceeded max duration
+        should_merge = (gap <= max_gap_sec or gap < 0) and potential_duration <= max_duration
+        
+        if should_merge:
+            # Extend to include this segment
+            current_end = max(current_end, seg.end_sec)  # Handle overlaps
             scores.append(seg.score)
             if seg.top_actions:
                 actions_list.append(seg.top_actions)
+            logger.debug(f"  Merged segment at {seg.start_sec:.1f}s (gap: {gap:.1f}s, new duration: {current_end - current_start:.1f}s)")
         else:
-            # Save current merged segment if it meets minimum duration
-            if current_end - current_start >= min_duration:
-                avg_score = sum(scores) / len(scores)
+            # Save current merged segment
+            # For long-form highlights (30s-5min), be more lenient with minimum
+            avg_score = sum(scores) / len(scores)
+            is_high_score = avg_score >= 0.3  # Slightly lower threshold for long clips
+            current_dur = current_end - current_start
+            
+            # Allow clips down to 60% of minimum if highly scored, or if minimum is very high
+            min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+            
+            if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
                 # Get most common/highest confidence actions
                 top_actions = None
                 if actions_list:
@@ -666,6 +681,9 @@ def merge_consecutive_segments(
                     description=description,
                     top_actions=top_actions
                 ))
+                logger.debug(f"  Created merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+            else:
+                logger.debug(f"  Skipped segment {current_start:.1f}-{current_end:.1f}s (too short: {current_dur:.1f}s)")
             
             # Start new segment
             current_start = seg.start_sec
@@ -674,7 +692,14 @@ def merge_consecutive_segments(
             actions_list = [seg.top_actions] if seg.top_actions else []
     
     # Don't forget the last segment
-    if current_end - current_start >= min_duration:
+    avg_score = sum(scores) / len(scores)
+    is_high_score = avg_score >= 0.3
+    current_dur = current_end - current_start
+    
+    # Same lenient logic for the final segment
+    min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+    
+    if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
         avg_score = sum(scores) / len(scores)
         top_actions = None
         if actions_list:
@@ -757,7 +782,7 @@ def select_segments(
     top_n: int,
     target_total_sec: float,
     use_dynamic_merging: bool = True,
-    score_threshold: float = 0.3,
+    score_threshold: float = 0.10,
     min_clip_duration: float = 3.0,
     max_clip_duration: float = 20.0,
     merge_gap_threshold: float = 2.0
@@ -779,12 +804,12 @@ def select_segments(
     Returns:
         List of selected segments
     """
-    # Filter by score threshold first
+    # Filter by score threshold first (lowered to capture more important moments)
     high_score_segments = [s for s in scored_segments if s.score >= score_threshold]
     
     if not high_score_segments:
         # If no segments meet threshold, take top scoring ones anyway
-        high_score_segments = sorted(scored_segments, key=lambda s: s.score, reverse=True)[:top_n]
+        high_score_segments = sorted(scored_segments, key=lambda s: s.score, reverse=True)[:top_n * 2]
     
     # Sort by score descending
     sorted_segments = sorted(high_score_segments, key=lambda s: s.score, reverse=True)
@@ -794,14 +819,22 @@ def select_segments(
     
     if use_dynamic_merging:
         # Merge consecutive segments for dynamic-length highlights
-        # Take more segments before merging
-        candidate_segments = nms_segments[:top_n * 3]
+        # For long-form highlights (30s-5min), we need many more candidates to merge into longer clips
+        multiplier = 10 if min_clip_duration >= 20.0 else 4
+        candidate_segments = nms_segments[:top_n * multiplier]
+        
+        logger.info(f"Merging {len(candidate_segments)} candidate segments with params: gap={merge_gap_threshold}s, min={min_clip_duration}s, max={max_clip_duration}s")
+        
         merged_segments = merge_consecutive_segments(
             candidate_segments,
             max_gap_sec=merge_gap_threshold,
             min_duration=min_clip_duration,
             max_duration=max_clip_duration
         )
+        
+        logger.info(f"After merging: {len(merged_segments)} dynamic segments created")
+        for i, seg in enumerate(merged_segments[:5]):  # Log first 5
+            logger.info(f"  Dynamic segment {i+1}: {seg.start_sec:.1f}-{seg.end_sec:.1f}s (duration: {seg.duration:.1f}s, score: {seg.score:.3f})")
         
         # Sort merged segments by score
         merged_segments.sort(key=lambda s: s.score, reverse=True)
@@ -814,11 +847,14 @@ def select_segments(
             if len(selected) >= top_n:
                 break
             
-            if total_duration + segment.duration > target_total_sec * 1.5:  # Allow 50% overage
+            # Allow overage to ensure important clips aren't excluded
+            if total_duration + segment.duration > target_total_sec * 2.0:  # Increased to 100% overage
                 break
             
             selected.append(segment)
             total_duration += segment.duration
+        
+        logger.info(f"Selected {len(selected)} final segments with total duration {total_duration:.1f}s")
         
         # Sort by time for output
         selected.sort(key=lambda s: s.start_sec)
@@ -977,21 +1013,31 @@ def process_video(
         job.progress = 75
         
         # Select segments with dynamic merging based on config
+        logger.info(f"\nSegment selection config: dynamic={config.use_dynamic_clips}, min={config.min_clip_duration}s, max={config.max_clip_duration}s, gap={config.merge_gap_threshold}s")
+        
+        # Lower score threshold for longer highlights to ensure we get enough content
+        # For 30s-5min clips, we need to be more inclusive
+        score_threshold = 0.08 if config.min_clip_duration >= 20.0 else 0.12
+        
         selected_segments = select_segments(
             scored_segments,
             config.nms_iou_threshold,
             config.top_n,
             config.target_total_sec,
             use_dynamic_merging=config.use_dynamic_clips,
-            score_threshold=0.25,
+            score_threshold=score_threshold,
             min_clip_duration=config.min_clip_duration,
             max_clip_duration=config.max_clip_duration,
             merge_gap_threshold=config.merge_gap_threshold
         )
         
-        logger.info(f"Selected {len(selected_segments)} dynamic segments")
-        for seg in selected_segments:
-            logger.info(f"  Segment: {seg.start_sec:.1f}-{seg.end_sec:.1f}s ({seg.duration:.1f}s) - {seg.description}")
+        logger.info(f"\n{'='*60}")
+        logger.info(f"FINAL HIGHLIGHT CLIPS: {len(selected_segments)} dynamic segments")
+        logger.info(f"{'='*60}")
+        for i, seg in enumerate(selected_segments, 1):
+            logger.info(f"Clip {i}: {seg.start_sec:.1f}-{seg.end_sec:.1f}s (Duration: {seg.duration:.1f}s, Score: {seg.score:.3f})")
+            logger.info(f"       {seg.description}")
+        logger.info(f"{'='*60}\n")
         
         job.num_segments = len(selected_segments)
         job.segments = selected_segments  # Store segment details with descriptions
