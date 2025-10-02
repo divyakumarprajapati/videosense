@@ -31,7 +31,7 @@ from settings import (
     DEFAULT_CONFIG,
     MEMORY_SAVER_CONFIG
 )
-from video_processing import process_video
+from video_processing import process_video, initialize_pytorch
 from utils_ffmpeg import validate_ffmpeg_installation
 from chunk_upload import (
     create_upload_session,
@@ -60,6 +60,10 @@ async def lifespan(app: FastAPI):
     if not validate_ffmpeg_installation():
         logger.error("FFmpeg not found! Please install FFmpeg and FFprobe.")
         raise RuntimeError("FFmpeg is required but not installed")
+    
+    # Initialize PyTorch settings early to avoid issues with multiple video processing
+    logger.info("Initializing PyTorch settings...")
+    initialize_pytorch(MEMORY_SAVER_CONFIG)
     
     logger.info("ClipSense backend started successfully")
     yield
