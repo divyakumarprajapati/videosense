@@ -47,13 +47,25 @@ class VideoProcessingConfig:
     
     def _apply_memory_saver_defaults(self):
         """Apply conservative defaults for memory-constrained environments"""
-        # Reduce frame sampling
-        if self.num_frames > 8:
-            self.num_frames = 8
+        # Reduce frame sampling (but keep minimum for X3D-S model)
+        if self.model_name == "x3d_s":
+            # X3D-S requires minimum 13 frames due to kernel size
+            if self.num_frames > 13:
+                self.num_frames = 13
+        else:
+            # Other models can use fewer frames
+            if self.num_frames > 8:
+                self.num_frames = 8
         
-        # Reduce frame size
-        if self.frame_size > 128:
-            self.frame_size = 128
+        # Reduce frame size (but keep minimum for X3D-S model)
+        if self.model_name == "x3d_s":
+            # X3D-S requires minimum 160 spatial resolution due to kernel size
+            if self.frame_size > 160:
+                self.frame_size = 160
+        else:
+            # Other models can use smaller sizes
+            if self.frame_size > 128:
+                self.frame_size = 128
         
         # Increase stride to process fewer windows
         if self.stride_sec < 3.0:
@@ -80,8 +92,8 @@ DEFAULT_CONFIG = VideoProcessingConfig()
 # Memory-optimized configuration for M1 MacBook Pro 8GB
 MEMORY_SAVER_CONFIG = VideoProcessingConfig(
     memory_saver_mode=True,
-    num_frames=8,
-    frame_size=128,
+    num_frames=13,  # Minimum required for X3D-S model (was 8, but caused kernel size errors)
+    frame_size=160,  # Minimum required for X3D-S model (was 128, but caused kernel size errors)
     stride_sec=3.0,  # Increased to process fewer windows
     window_sec=3.0,
     device="cpu",
