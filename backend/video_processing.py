@@ -245,17 +245,26 @@ def get_video_transforms(model_name: str, num_frames: int, frame_size: Optional[
         crop_size = 182
         mean = [0.45, 0.45, 0.45]
         std = [0.225, 0.225, 0.225]
+        # X3D-S has minimum requirements due to kernel sizes (13, 5, 5)
+        min_crop_size = 160  # Minimum spatial size to avoid kernel size issues
     else:
         # SlowFast and others typically use 256->256 side scale, 224x224 crop
         side_size = 256
         crop_size = 224
         mean = [0.45, 0.45, 0.45]
         std = [0.225, 0.225, 0.225]
+        min_crop_size = 64  # More flexible minimum for other models
     
     # Override with custom frame size if provided (for memory efficiency)
     if frame_size is not None and frame_size < side_size:
         side_size = frame_size
         crop_size = frame_size
+    
+    # Enforce minimum crop size to prevent kernel size errors
+    if crop_size < min_crop_size:
+        logger.warning(f"Crop size {crop_size} is too small for {model_name}, using minimum {min_crop_size}")
+        crop_size = min_crop_size
+        side_size = max(side_size, min_crop_size)
     
     # Import Lambda for custom operations
     from torchvision.transforms import Lambda
@@ -602,8 +611,14 @@ def process_video(
         windows = enumerate_windows(duration, config.window_sec, config.stride_sec)
         logger.info(f"Processing {len(windows)} windows (use_ffmpeg={config.use_ffmpeg_frame_extraction})")
         
+        # Validate and adjust num_frames for model requirements
+        effective_num_frames = config.num_frames
+        if config.model_name == "x3d_s" and config.num_frames < 13:
+            logger.warning(f"X3D-S requires minimum 13 frames, but config has {config.num_frames}. Adjusting to 13.")
+            effective_num_frames = 13
+        
         # Get transforms
-        transforms = get_video_transforms(config.model_name, config.num_frames, config.frame_size)
+        transforms = get_video_transforms(config.model_name, effective_num_frames, config.frame_size)
         
         # Process each window with aggressive memory management
         scored_segments = []
@@ -621,7 +636,7 @@ def process_video(
                     transforms,
                     video_path=video_path,
                     use_ffmpeg=config.use_ffmpeg_frame_extraction,
-                    num_frames=config.num_frames
+                    num_frames=effective_num_frames
                 )
                 
                 # Predict score
