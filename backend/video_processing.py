@@ -639,13 +639,16 @@ def merge_consecutive_segments(
                 actions_list.append(seg.top_actions)
             logger.debug(f"  Merged segment at {seg.start_sec:.1f}s (gap: {gap:.1f}s, new duration: {current_end - current_start:.1f}s)")
         else:
-            # Save current merged segment (even if below min_duration if it's interesting enough)
-            # Use a more lenient minimum for high-scoring segments
+            # Save current merged segment
+            # For long-form highlights (30s-5min), be more lenient with minimum
             avg_score = sum(scores) / len(scores)
-            is_high_score = avg_score >= 0.4
+            is_high_score = avg_score >= 0.3  # Slightly lower threshold for long clips
             current_dur = current_end - current_start
             
-            if current_dur >= min_duration or (current_dur >= min_duration * 0.5 and is_high_score):
+            # Allow clips down to 60% of minimum if highly scored, or if minimum is very high
+            min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+            
+            if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
                 # Get most common/highest confidence actions
                 top_actions = None
                 if actions_list:
@@ -690,10 +693,13 @@ def merge_consecutive_segments(
     
     # Don't forget the last segment
     avg_score = sum(scores) / len(scores)
-    is_high_score = avg_score >= 0.4
+    is_high_score = avg_score >= 0.3
     current_dur = current_end - current_start
     
-    if current_dur >= min_duration or (current_dur >= min_duration * 0.5 and is_high_score):
+    # Same lenient logic for the final segment
+    min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+    
+    if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
         avg_score = sum(scores) / len(scores)
         top_actions = None
         if actions_list:
@@ -776,7 +782,7 @@ def select_segments(
     top_n: int,
     target_total_sec: float,
     use_dynamic_merging: bool = True,
-    score_threshold: float = 0.15,
+    score_threshold: float = 0.10,
     min_clip_duration: float = 3.0,
     max_clip_duration: float = 20.0,
     merge_gap_threshold: float = 2.0
@@ -813,8 +819,9 @@ def select_segments(
     
     if use_dynamic_merging:
         # Merge consecutive segments for dynamic-length highlights
-        # Take more segments before merging to ensure we capture important moments
-        candidate_segments = nms_segments[:top_n * 4]
+        # For long-form highlights (30s-5min), we need many more candidates to merge into longer clips
+        multiplier = 10 if min_clip_duration >= 20.0 else 4
+        candidate_segments = nms_segments[:top_n * multiplier]
         
         logger.info(f"Merging {len(candidate_segments)} candidate segments with params: gap={merge_gap_threshold}s, min={min_clip_duration}s, max={max_clip_duration}s")
         
@@ -1008,13 +1015,17 @@ def process_video(
         # Select segments with dynamic merging based on config
         logger.info(f"\nSegment selection config: dynamic={config.use_dynamic_clips}, min={config.min_clip_duration}s, max={config.max_clip_duration}s, gap={config.merge_gap_threshold}s")
         
+        # Lower score threshold for longer highlights to ensure we get enough content
+        # For 30s-5min clips, we need to be more inclusive
+        score_threshold = 0.08 if config.min_clip_duration >= 20.0 else 0.12
+        
         selected_segments = select_segments(
             scored_segments,
             config.nms_iou_threshold,
             config.top_n,
             config.target_total_sec,
             use_dynamic_merging=config.use_dynamic_clips,
-            score_threshold=0.15,  # Lowered from 0.25 to include more important clips
+            score_threshold=score_threshold,
             min_clip_duration=config.min_clip_duration,
             max_clip_duration=config.max_clip_duration,
             merge_gap_threshold=config.merge_gap_threshold

@@ -32,9 +32,9 @@ class VideoProcessingConfig:
     
     # Dynamic clip parameters
     use_dynamic_clips: bool = True  # Enable dynamic-length clips instead of fixed windows
-    min_clip_duration: float = 2.5  # Minimum clip duration in seconds (lowered to capture shorter moments)
-    max_clip_duration: float = 25.0  # Maximum clip duration in seconds (increased for longer scenes)
-    merge_gap_threshold: float = 3.0  # Maximum gap to merge consecutive clips (increased for more aggressive merging)
+    min_clip_duration: float = 30.0  # Minimum clip duration in seconds (30 sec minimum)
+    max_clip_duration: float = 300.0  # Maximum clip duration in seconds (5 minutes maximum)
+    merge_gap_threshold: float = 10.0  # Maximum gap to merge consecutive clips (10s gap for longer highlights)
     
     # Memory optimization parameters
     memory_saver_mode: bool = False  # Enable conservative memory settings
@@ -107,12 +107,13 @@ MEMORY_SAVER_CONFIG = VideoProcessingConfig(
     torch_num_interop_threads=1,
     memory_log_interval=3,  # More frequent logging
     use_ffmpeg_frame_extraction=True,
-    # Dynamic clip parameters for variable-length highlights
+    # Dynamic clip parameters for variable-length highlights (30sec to 5min)
     use_dynamic_clips=True,
-    min_clip_duration=2.5,  # Allow shorter interesting moments
-    max_clip_duration=25.0,  # Allow longer continuous scenes
-    merge_gap_threshold=3.0,  # More aggressive merging of consecutive clips
-    target_total_sec=90.0  # Increased from 60s to get more content
+    min_clip_duration=30.0,  # 30 seconds minimum per highlight
+    max_clip_duration=300.0,  # 5 minutes (300s) maximum per highlight
+    merge_gap_threshold=10.0,  # 10 second gap threshold for merging clips
+    target_total_sec=600.0,  # 10 minutes total highlights (allows multiple long clips)
+    top_n=5  # Fewer clips since they're much longer
 )
 
 # File upload settings
