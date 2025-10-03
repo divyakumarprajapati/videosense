@@ -906,16 +906,25 @@ def select_segments(
         selected = []
         total_duration = 0.0
         
-        for segment in merged_segments:
+        for i, segment in enumerate(merged_segments):
             if len(selected) >= top_n:
                 break
             
+            # Special handling for fallback segments (when we only have 1 merged segment)
+            # If this is the only segment available, include it regardless of duration
+            is_only_segment = len(merged_segments) == 1
+            
             # Allow overage to ensure important clips aren't excluded
-            if total_duration + segment.duration > target_total_sec * 2.0:  # Increased to 100% overage
+            # Skip duration check if this is the only segment (fallback case)
+            if not is_only_segment and total_duration + segment.duration > target_total_sec * 2.0:  # Increased to 100% overage
+                logger.debug(f"Skipping segment {i+1} (duration: {segment.duration:.1f}s) - would exceed target duration")
                 break
             
             selected.append(segment)
             total_duration += segment.duration
+            
+            if is_only_segment:
+                logger.info(f"Including only available segment (fallback) with duration {segment.duration:.1f}s, even though it exceeds target_total_sec={target_total_sec:.1f}s")
         
         logger.info(f"Selected {len(selected)} final segments with total duration {total_duration:.1f}s")
         
