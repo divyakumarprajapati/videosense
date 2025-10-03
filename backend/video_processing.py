@@ -635,12 +635,66 @@ def merge_consecutive_segments(
         logger.debug(f"  Segment {i}: {seg.start_sec:.1f}-{seg.end_sec:.1f}s (gap: {gap:.1f}s, potential_duration: {potential_duration:.1f}s, should_merge: {should_merge})")
         
         if should_merge:
-            # Extend to include this segment
-            current_end = max(current_end, seg.end_sec)  # Handle overlaps
-            scores.append(seg.score)
-            if seg.top_actions:
-                actions_list.append(seg.top_actions)
-            logger.debug(f"    ✓ Merged into current segment (new duration: {current_end - current_start:.1f}s)")
+            # Extend to include this segment, but enforce max_duration as a hard cap
+            new_end = max(current_end, seg.end_sec)  # Handle overlaps
+            actual_duration = new_end - current_start
+            
+            # Double-check that we don't exceed max_duration after merging
+            if actual_duration <= max_duration:
+                current_end = new_end
+                scores.append(seg.score)
+                if seg.top_actions:
+                    actions_list.append(seg.top_actions)
+                logger.debug(f"    ✓ Merged into current segment (new duration: {actual_duration:.1f}s)")
+            else:
+                # This merge would exceed max_duration, so save current and start new
+                logger.debug(f"    ✗ Merge would exceed max_duration ({actual_duration:.1f}s > {max_duration:.1f}s), saving current segment")
+                # Save current merged segment (same logic as else block below)
+                avg_score = sum(scores) / len(scores)
+                is_high_score = avg_score >= 0.3
+                current_dur = current_end - current_start
+                
+                if min_duration >= 20.0:
+                    min_threshold = min_duration * 0.2
+                else:
+                    min_threshold = min_duration * 0.5
+                
+                if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
+                    top_actions = None
+                    if actions_list:
+                        all_actions = {}
+                        for actions in actions_list:
+                            for action, conf in actions[:1]:
+                                if action not in all_actions:
+                                    all_actions[action] = []
+                                all_actions[action].append(conf)
+                        action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+                        action_scores.sort(key=lambda x: x[1], reverse=True)
+                        top_actions = action_scores[:3]
+                    
+                    description = None
+                    if top_actions:
+                        if len(top_actions) == 1:
+                            description = f"Scene showing {top_actions[0][0]}"
+                        else:
+                            actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                            description = f"Scene showing {actions_str}"
+                    
+                    merged.append(VideoSegment(
+                        start_sec=current_start,
+                        end_sec=current_end,
+                        score=avg_score,
+                        window_idx=-1,
+                        description=description,
+                        top_actions=top_actions
+                    ))
+                    logger.debug(f"    ✓ Created merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+                
+                # Start new segment with current segment
+                current_start = seg.start_sec
+                current_end = seg.end_sec
+                scores = [seg.score]
+                actions_list = [seg.top_actions] if seg.top_actions else []
         else:
             # Save current merged segment
             # For long-form highlights (30s-5min), be more lenient with minimum
@@ -705,6 +759,12 @@ def merge_consecutive_segments(
     avg_score = sum(scores) / len(scores)
     is_high_score = avg_score >= 0.3
     current_dur = current_end - current_start
+    
+    # CRITICAL: Enforce max_duration as a hard cap for the final segment
+    if current_dur > max_duration:
+        logger.warning(f"  Final segment exceeds max_duration ({current_dur:.1f}s > {max_duration:.1f}s), capping at max_duration")
+        current_end = current_start + max_duration
+        current_dur = max_duration
     
     # Same lenient logic for the final segment
     if min_duration >= 20.0:  # Long-form mode (30s-5min)
