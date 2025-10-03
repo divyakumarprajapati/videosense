@@ -619,7 +619,8 @@ def merge_consecutive_segments(
     scores = [sorted_segments[0].score]
     actions_list = [sorted_segments[0].top_actions] if sorted_segments[0].top_actions else []
     
-    logger.debug(f"Starting merge with {len(sorted_segments)} segments")
+    logger.debug(f"Starting merge with {len(sorted_segments)} segments, min_duration={min_duration:.1f}s, max_duration={max_duration:.1f}s, max_gap={max_gap_sec:.1f}s")
+    logger.debug(f"  First segment: {sorted_segments[0].start_sec:.1f}-{sorted_segments[0].end_sec:.1f}s (duration: {sorted_segments[0].duration:.1f}s, score: {sorted_segments[0].score:.3f})")
     
     for i in range(1, len(sorted_segments)):
         seg = sorted_segments[i]
@@ -631,13 +632,15 @@ def merge_consecutive_segments(
         # and we haven't exceeded max duration
         should_merge = (gap <= max_gap_sec or gap < 0) and potential_duration <= max_duration
         
+        logger.debug(f"  Segment {i}: {seg.start_sec:.1f}-{seg.end_sec:.1f}s (gap: {gap:.1f}s, potential_duration: {potential_duration:.1f}s, should_merge: {should_merge})")
+        
         if should_merge:
             # Extend to include this segment
             current_end = max(current_end, seg.end_sec)  # Handle overlaps
             scores.append(seg.score)
             if seg.top_actions:
                 actions_list.append(seg.top_actions)
-            logger.debug(f"  Merged segment at {seg.start_sec:.1f}s (gap: {gap:.1f}s, new duration: {current_end - current_start:.1f}s)")
+            logger.debug(f"    ✓ Merged into current segment (new duration: {current_end - current_start:.1f}s)")
         else:
             # Save current merged segment
             # For long-form highlights (30s-5min), be more lenient with minimum
@@ -645,8 +648,14 @@ def merge_consecutive_segments(
             is_high_score = avg_score >= 0.3  # Slightly lower threshold for long clips
             current_dur = current_end - current_start
             
-            # Allow clips down to 60% of minimum if highly scored, or if minimum is very high
-            min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+            # For long-form highlights (30s-5min), be more lenient
+            # Allow clips down to 50% of minimum if highly scored
+            if min_duration >= 20.0:  # Long-form mode (30s-5min)
+                min_threshold = min_duration * 0.5  # 50% of minimum (e.g., 15s for 30s min)
+            else:  # Short-form mode
+                min_threshold = min_duration * 0.5
+            
+            logger.debug(f"    Evaluating segment: duration={current_dur:.1f}s, min={min_duration:.1f}s, threshold={min_threshold:.1f}s, score={avg_score:.3f}, high_score={is_high_score}")
             
             if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
                 # Get most common/highest confidence actions
@@ -681,9 +690,9 @@ def merge_consecutive_segments(
                     description=description,
                     top_actions=top_actions
                 ))
-                logger.debug(f"  Created merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+                logger.debug(f"    ✓ Created merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
             else:
-                logger.debug(f"  Skipped segment {current_start:.1f}-{current_end:.1f}s (too short: {current_dur:.1f}s)")
+                logger.debug(f"    ✗ Skipped segment {current_start:.1f}-{current_end:.1f}s (duration {current_dur:.1f}s < min {min_duration:.1f}s, score {avg_score:.3f} not high enough)")
             
             # Start new segment
             current_start = seg.start_sec
@@ -697,7 +706,12 @@ def merge_consecutive_segments(
     current_dur = current_end - current_start
     
     # Same lenient logic for the final segment
-    min_threshold = min_duration * 0.6 if min_duration >= 20.0 else min_duration * 0.5
+    if min_duration >= 20.0:  # Long-form mode (30s-5min)
+        min_threshold = min_duration * 0.5  # 50% of minimum
+    else:  # Short-form mode
+        min_threshold = min_duration * 0.5
+    
+    logger.debug(f"  Final segment evaluation: duration={current_dur:.1f}s, min={min_duration:.1f}s, threshold={min_threshold:.1f}s, score={avg_score:.3f}, high_score={is_high_score}")
     
     if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
         avg_score = sum(scores) / len(scores)
@@ -729,7 +743,11 @@ def merge_consecutive_segments(
             description=description,
             top_actions=top_actions
         ))
+        logger.debug(f"    ✓ Created final merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+    else:
+        logger.debug(f"    ✗ Skipped final segment {current_start:.1f}-{current_end:.1f}s (duration {current_dur:.1f}s < min {min_duration:.1f}s, score {avg_score:.3f} not high enough)")
     
+    logger.debug(f"Merge complete: created {len(merged)} segments from {len(sorted_segments)} candidates")
     return merged
 
 
