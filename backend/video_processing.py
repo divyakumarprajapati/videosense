@@ -860,6 +860,7 @@ def merge_consecutive_segments(
         all_end = max(s.end_sec for s in sorted_segments)
         all_scores = [s.score for s in sorted_segments]
         avg_score = sum(all_scores) / len(all_scores)
+        fallback_duration = all_end - all_start
         
         # Collect all actions
         all_actions = {}
@@ -884,15 +885,42 @@ def merge_consecutive_segments(
                 actions_str = ", ".join([a[0] for a in top_actions[:2]])
                 description = f"Scene showing {actions_str}"
         
-        merged.append(VideoSegment(
-            start_sec=all_start,
-            end_sec=all_end,
-            score=avg_score,
-            window_idx=-1,
-            description=description,
-            top_actions=top_actions
-        ))
-        logger.warning(f"Created fallback segment: {all_start:.1f}-{all_end:.1f}s (duration: {all_end - all_start:.1f}s, score: {avg_score:.3f})")
+        logger.warning(f"Fallback segment would be: {all_start:.1f}-{all_end:.1f}s (duration: {fallback_duration:.1f}s, score: {avg_score:.3f})")
+        
+        # CRITICAL: Check if fallback segment exceeds max_duration and split if necessary
+        if fallback_duration > max_duration:
+            logger.warning(f"Fallback segment exceeds max_duration ({fallback_duration:.1f}s > {max_duration:.1f}s), splitting into multiple segments")
+            
+            # Split into multiple max_duration segments
+            num_splits = int(np.ceil(fallback_duration / max_duration))
+            logger.info(f"Splitting fallback segment into {num_splits} segments of max {max_duration:.1f}s each")
+            
+            for split_idx in range(num_splits):
+                split_start = all_start + (split_idx * max_duration)
+                split_end = min(split_start + max_duration, all_end)
+                split_dur = split_end - split_start
+                
+                # Create segment (no minimum duration check for fallback splits)
+                merged.append(VideoSegment(
+                    start_sec=split_start,
+                    end_sec=split_end,
+                    score=avg_score,
+                    window_idx=-1,
+                    description=description,
+                    top_actions=top_actions
+                ))
+                logger.warning(f"Created fallback split {split_idx+1}/{num_splits}: {split_start:.1f}-{split_end:.1f}s (duration: {split_dur:.1f}s, score: {avg_score:.3f})")
+        else:
+            # Fallback segment fits within max_duration, create as-is
+            merged.append(VideoSegment(
+                start_sec=all_start,
+                end_sec=all_end,
+                score=avg_score,
+                window_idx=-1,
+                description=description,
+                top_actions=top_actions
+            ))
+            logger.warning(f"Created fallback segment: {all_start:.1f}-{all_end:.1f}s (duration: {fallback_duration:.1f}s, score: {avg_score:.3f})")
     
     return merged
 
