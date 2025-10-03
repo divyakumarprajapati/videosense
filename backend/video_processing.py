@@ -650,8 +650,9 @@ def merge_consecutive_segments(
             
             # For long-form highlights (30s-5min), be more lenient
             # Allow clips down to 50% of minimum if highly scored
+            # For very long form (30s+), be even more lenient - allow 20% of minimum
             if min_duration >= 20.0:  # Long-form mode (30s-5min)
-                min_threshold = min_duration * 0.5  # 50% of minimum (e.g., 15s for 30s min)
+                min_threshold = min_duration * 0.2  # 20% of minimum (e.g., 6s for 30s min)
             else:  # Short-form mode
                 min_threshold = min_duration * 0.5
             
@@ -707,7 +708,7 @@ def merge_consecutive_segments(
     
     # Same lenient logic for the final segment
     if min_duration >= 20.0:  # Long-form mode (30s-5min)
-        min_threshold = min_duration * 0.5  # 50% of minimum
+        min_threshold = min_duration * 0.2  # 20% of minimum (e.g., 6s for 30s min)
     else:  # Short-form mode
         min_threshold = min_duration * 0.5
     
@@ -748,6 +749,50 @@ def merge_consecutive_segments(
         logger.debug(f"    ✗ Skipped final segment {current_start:.1f}-{current_end:.1f}s (duration {current_dur:.1f}s < min {min_duration:.1f}s, score {avg_score:.3f} not high enough)")
     
     logger.debug(f"Merge complete: created {len(merged)} segments from {len(sorted_segments)} candidates")
+    
+    # If we have zero merged segments but had input segments, be VERY lenient and create at least one
+    if len(merged) == 0 and len(sorted_segments) > 0:
+        logger.warning(f"No segments met duration requirements. Creating best-effort merged segment from all {len(sorted_segments)} candidates.")
+        
+        # Create one large segment spanning all candidates
+        all_start = min(s.start_sec for s in sorted_segments)
+        all_end = max(s.end_sec for s in sorted_segments)
+        all_scores = [s.score for s in sorted_segments]
+        avg_score = sum(all_scores) / len(all_scores)
+        
+        # Collect all actions
+        all_actions = {}
+        for seg in sorted_segments:
+            if seg.top_actions:
+                for action, conf in seg.top_actions[:1]:
+                    if action not in all_actions:
+                        all_actions[action] = []
+                    all_actions[action].append(conf)
+        
+        top_actions = None
+        if all_actions:
+            action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+            action_scores.sort(key=lambda x: x[1], reverse=True)
+            top_actions = action_scores[:3]
+        
+        description = None
+        if top_actions:
+            if len(top_actions) == 1:
+                description = f"Scene showing {top_actions[0][0]}"
+            else:
+                actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                description = f"Scene showing {actions_str}"
+        
+        merged.append(VideoSegment(
+            start_sec=all_start,
+            end_sec=all_end,
+            score=avg_score,
+            window_idx=-1,
+            description=description,
+            top_actions=top_actions
+        ))
+        logger.warning(f"Created fallback segment: {all_start:.1f}-{all_end:.1f}s (duration: {all_end - all_start:.1f}s, score: {avg_score:.3f})")
+    
     return merged
 
 
