@@ -761,52 +761,93 @@ def merge_consecutive_segments(
     current_dur = current_end - current_start
     
     # CRITICAL: Enforce max_duration as a hard cap for the final segment
+    # If segment exceeds max_duration, split it into multiple segments
     if current_dur > max_duration:
-        logger.warning(f"  Final segment exceeds max_duration ({current_dur:.1f}s > {max_duration:.1f}s), capping at max_duration")
-        current_end = current_start + max_duration
-        current_dur = max_duration
-    
-    # Same lenient logic for the final segment
-    if min_duration >= 20.0:  # Long-form mode (30s-5min)
-        min_threshold = min_duration * 0.2  # 20% of minimum (e.g., 6s for 30s min)
-    else:  # Short-form mode
-        min_threshold = min_duration * 0.5
-    
-    logger.debug(f"  Final segment evaluation: duration={current_dur:.1f}s, min={min_duration:.1f}s, threshold={min_threshold:.1f}s, score={avg_score:.3f}, high_score={is_high_score}")
-    
-    if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
-        avg_score = sum(scores) / len(scores)
-        top_actions = None
-        if actions_list:
-            all_actions = {}
-            for actions in actions_list:
-                for action, conf in actions[:1]:
-                    if action not in all_actions:
-                        all_actions[action] = []
-                    all_actions[action].append(conf)
-            action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
-            action_scores.sort(key=lambda x: x[1], reverse=True)
-            top_actions = action_scores[:3]
+        logger.warning(f"  Final segment exceeds max_duration ({current_dur:.1f}s > {max_duration:.1f}s), splitting into multiple segments")
         
-        description = None
-        if top_actions:
-            if len(top_actions) == 1:
-                description = f"Scene showing {top_actions[0][0]}"
-            else:
-                actions_str = ", ".join([a[0] for a in top_actions[:2]])
-                description = f"Scene showing {actions_str}"
+        # Split into multiple max_duration segments
+        num_splits = int(current_dur / max_duration) + (1 if current_dur % max_duration > min_duration else 0)
+        logger.info(f"  Splitting final segment into {num_splits} segments of max {max_duration:.1f}s each")
         
-        merged.append(VideoSegment(
-            start_sec=current_start,
-            end_sec=current_end,
-            score=avg_score,
-            window_idx=-1,
-            description=description,
-            top_actions=top_actions
-        ))
-        logger.debug(f"    ✓ Created final merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+        for split_idx in range(num_splits):
+            split_start = current_start + (split_idx * max_duration)
+            split_end = min(split_start + max_duration, current_end)
+            split_dur = split_end - split_start
+            
+            # Only create segment if it meets minimum duration
+            if split_dur >= min_duration or (split_dur >= min_duration * 0.2 and is_high_score):
+                top_actions = None
+                if actions_list:
+                    all_actions = {}
+                    for actions in actions_list:
+                        for action, conf in actions[:1]:
+                            if action not in all_actions:
+                                all_actions[action] = []
+                            all_actions[action].append(conf)
+                    action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+                    action_scores.sort(key=lambda x: x[1], reverse=True)
+                    top_actions = action_scores[:3]
+                
+                description = None
+                if top_actions:
+                    if len(top_actions) == 1:
+                        description = f"Scene showing {top_actions[0][0]}"
+                    else:
+                        actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                        description = f"Scene showing {actions_str}"
+                
+                merged.append(VideoSegment(
+                    start_sec=split_start,
+                    end_sec=split_end,
+                    score=avg_score,
+                    window_idx=-1,
+                    description=description,
+                    top_actions=top_actions
+                ))
+                logger.debug(f"    ✓ Created split segment {split_idx+1}/{num_splits}: {split_start:.1f}-{split_end:.1f}s ({split_dur:.1f}s, score: {avg_score:.3f})")
     else:
-        logger.debug(f"    ✗ Skipped final segment {current_start:.1f}-{current_end:.1f}s (duration {current_dur:.1f}s < min {min_duration:.1f}s, score {avg_score:.3f} not high enough)")
+        # Segment is within max_duration, create normally
+        # Same lenient logic for the final segment
+        if min_duration >= 20.0:  # Long-form mode (30s-5min)
+            min_threshold = min_duration * 0.2  # 20% of minimum (e.g., 6s for 30s min)
+        else:  # Short-form mode
+            min_threshold = min_duration * 0.5
+        
+        logger.debug(f"  Final segment evaluation: duration={current_dur:.1f}s, min={min_duration:.1f}s, threshold={min_threshold:.1f}s, score={avg_score:.3f}, high_score={is_high_score}")
+        
+        if current_dur >= min_duration or (current_dur >= min_threshold and is_high_score):
+            avg_score = sum(scores) / len(scores)
+            top_actions = None
+            if actions_list:
+                all_actions = {}
+                for actions in actions_list:
+                    for action, conf in actions[:1]:
+                        if action not in all_actions:
+                            all_actions[action] = []
+                        all_actions[action].append(conf)
+                action_scores = [(action, sum(confs)/len(confs)) for action, confs in all_actions.items()]
+                action_scores.sort(key=lambda x: x[1], reverse=True)
+                top_actions = action_scores[:3]
+            
+            description = None
+            if top_actions:
+                if len(top_actions) == 1:
+                    description = f"Scene showing {top_actions[0][0]}"
+                else:
+                    actions_str = ", ".join([a[0] for a in top_actions[:2]])
+                    description = f"Scene showing {actions_str}"
+            
+            merged.append(VideoSegment(
+                start_sec=current_start,
+                end_sec=current_end,
+                score=avg_score,
+                window_idx=-1,
+                description=description,
+                top_actions=top_actions
+            ))
+            logger.debug(f"    ✓ Created final merged segment: {current_start:.1f}-{current_end:.1f}s ({current_dur:.1f}s, score: {avg_score:.3f})")
+        else:
+            logger.debug(f"    ✗ Skipped final segment {current_start:.1f}-{current_end:.1f}s (duration {current_dur:.1f}s < min {min_duration:.1f}s, score {avg_score:.3f} not high enough)")
     
     logger.debug(f"Merge complete: created {len(merged)} segments from {len(sorted_segments)} candidates")
     
@@ -970,8 +1011,14 @@ def select_segments(
             if len(selected) >= top_n:
                 break
             
+            # CRITICAL: Enforce max_clip_duration even for single segments
+            # This prevents clips longer than 5 minutes from being included
+            if segment.duration > max_clip_duration:
+                logger.warning(f"Skipping segment {i+1} (duration: {segment.duration:.1f}s) - exceeds max_clip_duration ({max_clip_duration:.1f}s)")
+                continue
+            
             # Special handling for fallback segments (when we only have 1 merged segment)
-            # If this is the only segment available, include it regardless of duration
+            # If this is the only segment available, include it regardless of target_total_sec
             is_only_segment = len(merged_segments) == 1
             
             # Allow overage to ensure important clips aren't excluded
@@ -984,7 +1031,7 @@ def select_segments(
             total_duration += segment.duration
             
             if is_only_segment:
-                logger.info(f"Including only available segment (fallback) with duration {segment.duration:.1f}s, even though it exceeds target_total_sec={target_total_sec:.1f}s")
+                logger.info(f"Including only available segment (fallback) with duration {segment.duration:.1f}s")
         
         logger.info(f"Selected {len(selected)} final segments with total duration {total_duration:.1f}s")
         
